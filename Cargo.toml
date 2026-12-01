@@ -1,7 +1,9 @@
+# Host-side workspace. Device firmware lives in ./device.
 [workspace]
-resolver="3"
-members=["docking","spatial", "tle493d"]
+resolver = "3"
+members = ["docking"]
+exclude = ["device"]
 
 [workspace.dependencies]
-zerocopy = { version = "0.8.63", default-features=false, features = ["derive"] }
+zerocopy = { version = "0.8.63", default-features = false, features = ["derive"] }
 usbd-hid = "0.10.2"

@@ -44,13 +44,7 @@ tle493d = { version = "0.1.0", path = "../tle493d", features = ["default", "defm
 embassy-sync = "0.8.0"
 zerocopy.workspace=true
 usbd-hid.workspace=true
-docking = { version = "0.1.0", path = "../docking" }
+docking = { version = "0.1.0", path = "../../docking" }
 glam = { version = "0.34.2", default-features = false, features=["libm", "integer-types"] }
 libm = "0.2.16"
 # nb = "1.0.0"
-
-
-[profile.release]
-codegen-units = 1 # better optimizations
-debug = true      # symbols are nice and they don't increase the size on Flash
-lto = true        # better optimizations

@@ -1,7 +1,7 @@
 # Host-side workspace. Device firmware lives in ./device.
 [workspace]
 resolver = "3"
-members = ["docking"]
+members = ["client", "docking"]
 exclude = ["device"]
 
 [workspace.dependencies]

@@ -1,5 +1,5 @@
 use usbd_hid::descriptor::generator_prelude::*;
-use zerocopy::{Immutable, IntoBytes, KnownLayout, Unaligned};
+use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 // #[gen_hid_descriptor(
 //     (collection = APPLICATION, usage_page = GENERIC_DESKTOP, usage = MULTI_AXIS_CONTROLLER) = {
@@ -37,8 +37,8 @@ pub trait HidReport: IntoBytes + Immutable + KnownLayout {
 }
 pub mod nav {
     use super::HidReport;
-    use zerocopy::{Immutable, IntoBytes, KnownLayout, Unaligned};
-    #[derive(IntoBytes, Immutable, Unaligned, KnownLayout)]
+    use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
+    #[derive(IntoBytes, FromBytes, Immutable, Unaligned, KnownLayout, Clone, Debug)]
     #[repr(C, packed)]
     pub struct Rotation {
         pub rx: i16,
@@ -51,7 +51,7 @@ pub mod nav {
     }
 
     #[repr(C, packed)]
-    #[derive(IntoBytes, Immutable, Unaligned, KnownLayout)]
+    #[derive(IntoBytes, FromBytes, Immutable, Unaligned, KnownLayout, Clone, Debug)]
     pub struct Position {
         pub x: i16,
         pub y: i16,
@@ -62,7 +62,7 @@ pub mod nav {
     }
 
     #[repr(C, packed)]
-    #[derive(IntoBytes, Immutable, Unaligned, KnownLayout)]
+    #[derive(IntoBytes, FromBytes, Immutable, Unaligned, KnownLayout, Clone, Debug)]
     pub struct Buttons(pub u32);
     impl HidReport for Buttons {
         const REPORT_ID: u8 = 3;
@@ -70,13 +70,13 @@ pub mod nav {
 }
 
 #[repr(C, packed)]
-#[derive(IntoBytes, Immutable, Unaligned)]
+#[derive(IntoBytes, FromBytes, Immutable, Unaligned)]
 pub struct RotationCalibration {
     pub x: u8,
 }
 
 #[repr(C, packed)]
-#[derive(IntoBytes, Immutable, Unaligned)]
+#[derive(IntoBytes, FromBytes, Immutable, Unaligned)]
 pub struct PositionCalibration {
     pub z: u8,
 }
@@ -134,3 +134,52 @@ pub const DESCRIPTOR: [u8; 146] = [
     0x00, 0x00, 0x0a, 0x85, 0x04, 0x0a, 0x85, 0x04, 0x0a, 0x85, 0x04, 0x75, 0x10, 0x95, 0x03, 0x81,
     0x02, 0xc0,
 ];
+
+mod de {
+    macro_rules! max {
+        () => ();
+        ($a: expr, $b: expr $(,)?) => {
+            $a.max($b)
+        };
+        ($a: expr, $($tail: expr),* $(,)?) => {
+            $a.max(max!($($tail,)*))
+        };
+    }
+    macro_rules! gen_report_deserializer {
+        ($($report:ident),+ $(,)?) => {
+            #[derive(Debug)]
+            pub enum DeserializedReport {
+                $($report($report),)+
+            }
+
+            pub fn deserialize_report(
+                buffer: &[u8],
+            ) -> ::core::option::Option<DeserializedReport> {
+                // First byte is the report ID; the rest is the payload.
+                let (&id, payload) = match buffer.split_first() {
+                    ::core::option::Option::Some(pair) => pair,
+                    ::core::option::Option::None => return ::core::option::Option::None,
+                };
+
+                $(
+                    if id == <$report as $crate::reports::HidReport>::REPORT_ID {
+                        // `?` returns `None` if `payload` is too short for this type.
+                        let (value, _rest) =
+                            <$report as ::zerocopy::FromBytes>::read_from_prefix(payload).ok()?;
+                        return ::core::option::Option::Some(
+                            DeserializedReport::$report(value),
+                        );
+                    }
+                )+
+
+                ::core::option::Option::None
+            }
+        };
+    }
+
+    use crate::reports::nav::*;
+    gen_report_deserializer!(Position, Rotation, Buttons);
+}
+
+pub use de::{DeserializedReport, deserialize_report};
+pub const REPORT_BUFFER_SIZE: usize = 32;

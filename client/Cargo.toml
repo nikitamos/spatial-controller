@@ -6,4 +6,7 @@ edition = "2024"
 [dependencies]
 anyhow = "1.0"
 defmt-decoder = "1.2.0"
+docking = { version = "0.1.0", path = "../docking" }
+hidapi = "2.6.7"
 serialport = "4.10"
+thiserror = "2.0.21"

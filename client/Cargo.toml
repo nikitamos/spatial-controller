@@ -4,9 +4,21 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-anyhow = "1.0"
+anyhow = "1.0.105"
+async-trait = "0.1.92"
 defmt-decoder = "1.2.0"
 docking = { version = "0.1.0", path = "../docking" }
 hidapi = "2.6.7"
+prost = { version = "0.14.6", features = ["derive"] }
+prost-types = "0.14.6"
 serialport = "4.10"
 thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["macros"] }
+tokio-stream = "0.1.19"
+tonic = "0.14.6"
+tonic-prost = "0.14.6"
+
+
+[build-dependencies]
+tonic-prost-build = "0.14.6"
+tonic-build = "0.14.9"

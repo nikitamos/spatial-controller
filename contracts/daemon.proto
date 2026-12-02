@@ -1,0 +1,43 @@
+syntax = "proto3";
+package some.spatial.daemon;
+import "google/protobuf/empty.proto";
+
+message RawRotation {
+  uint32 raw_x = 1;
+  uint32 raw_y = 2;
+  uint32 raw_z = 3;
+}
+
+message RawPosition {
+  uint32 raw_x = 1;
+  uint32 raw_y = 2;
+  uint32 raw_z = 3;
+}
+
+enum LogSeverity {
+  LOG_SEVERITY_TRACE   = 0;
+  LOG_SEVERITY_DEBUG   = 1;
+  LOG_SEVERITY_INFO    = 2;
+  LOG_SEVERITY_WARNING = 3;
+  LOG_SEVERITY_ERROR   = 4;
+}
+
+message LogEntry {
+  string      content   = 1;
+  string      origin    = 2;
+  LogSeverity severity  = 3;
+  string      timestamp = 4;
+}
+
+message LogFilter {
+  LogSeverity min_severity = 1;
+
+}
+
+service SpatialControllerDaemon {
+  rpc WatchLogs(LogFilter) returns (stream LogEntry);
+  rpc LastLog(google.protobuf.Empty) returns (LogEntry);
+
+  rpc RawRotations(google.protobuf.Empty) returns (stream RawRotation);
+  rpc RawPositions(google.protobuf.Empty) returns (stream RawPosition);
+}

@@ -3,5 +3,6 @@
     "cSpell.words": [
         "Infineon",
         "defmt"
-    ]
+    ],
+    "cmake.sourceDirectory": "/HDD/home/nikita/BSUIR/spatial/ui"
 }

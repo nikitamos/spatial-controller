@@ -1,7 +1,6 @@
 #![no_std]
 pub mod reports;
 
-
 macro_rules! enum_from_variants {
     ($($s:ident)*) => {
         $(

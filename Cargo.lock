@@ -223,6 +223,7 @@ dependencies = [
  "defmt-decoder",
  "docking",
  "hidapi",
+ "hyper-util",
  "prost",
  "prost-types",
  "serialport",
@@ -233,6 +234,7 @@ dependencies = [
  "tonic-build",
  "tonic-prost",
  "tonic-prost-build",
+ "tower",
 ]
 
 [[package]]

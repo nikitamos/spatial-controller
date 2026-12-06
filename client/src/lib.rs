@@ -1,3 +1,11 @@
+pub mod daemon;
+pub mod logs;
+pub mod mock;
+pub mod service;
+
+/// Default Unix domain socket path used by the daemon and its clients.
+pub const DEFAULT_SOCKET_PATH: &str = "/tmp/spatial-daemon.sock";
+
 use std::{collections::VecDeque, time::Duration};
 
 use docking::reports::{
@@ -59,56 +67,7 @@ impl Controller {
 }
 
 pub mod grpc {
-    use std::result::Result;
-
-    use tonic::{Response, Status};
-
-    use crate::grpc::contracts::{
-        LogEntry, LogFilter, RawPosition, RawRotation,
-        spatial_controller_daemon_server::SpatialControllerDaemon,
-    };
-
     pub mod contracts {
         include!(concat!(env!("OUT_DIR"), "/some.spatial.daemon.rs"));
-    }
-
-    type VecStream<T> =
-        tokio_stream::Iter<<Vec<Result<T, tonic::Status>> as IntoIterator>::IntoIter>;
-
-    struct Server;
-    #[async_trait::async_trait]
-    impl SpatialControllerDaemon for Server {
-        /// Server streaming response type for the WatchLogs method.
-        type WatchLogsStream = VecStream<LogEntry>;
-        async fn watch_logs(
-            &self,
-            request: tonic::Request<LogFilter>,
-        ) -> Result<Response<Self::WatchLogsStream>, tonic::Status> {
-            Err(tonic::Status::unimplemented("not implemented"))
-        }
-
-        async fn last_log(
-            &self,
-            request: tonic::Request<()>,
-        ) -> Result<Response<LogEntry>, tonic::Status> {
-            Err(Status::unimplemented("not implemented"))
-        }
-
-        /// Server streaming response type for the RawRotations method.
-        type RawRotationsStream = VecStream<RawRotation>;
-        async fn raw_rotations(
-            &self,
-            request: tonic::Request<()>,
-        ) -> Result<Response<Self::RawRotationsStream>, tonic::Status> {
-            Err(Status::unimplemented("not implemented"))
-        }
-        /// Server streaming response type for the RawPositions method.
-        type RawPositionsStream = VecStream<RawPosition>;
-        async fn raw_positions(
-            &self,
-            request: tonic::Request<()>,
-        ) -> Result<Response<Self::RawPositionsStream>, tonic::Status> {
-            Err(Status::unimplemented("not implemented"))
-        }
     }
 }

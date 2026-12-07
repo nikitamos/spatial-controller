@@ -3,15 +3,15 @@ package some.spatial.daemon;
 import "google/protobuf/empty.proto";
 
 message RawRotation {
-  uint32 raw_x = 1;
-  uint32 raw_y = 2;
-  uint32 raw_z = 3;
+  int32 raw_x = 1;
+  int32 raw_y = 2;
+  int32 raw_z = 3;
 }
 
 message RawPosition {
-  uint32 raw_x = 1;
-  uint32 raw_y = 2;
-  uint32 raw_z = 3;
+  int32 raw_x = 1;
+  int32 raw_y = 2;
+  int32 raw_z = 3;
 }
 
 enum LogSeverity {

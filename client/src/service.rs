@@ -70,6 +70,7 @@ impl DaemonState {
 
     /// Publish an event to all current subscribers.
     pub fn publish(&self, event: Event) {
+        println!("publishing event: {event:?}");
         if let Event::Log(entry) = &event {
             let mut last_log = self
                 .last_log

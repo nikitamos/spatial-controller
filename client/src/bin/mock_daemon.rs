@@ -1,7 +1,7 @@
 use std::{env, path::PathBuf};
 
 use anyhow::Result;
-use client::mock::{DEFAULT_SOCKET_PATH, serve};
+use client::{init_tracing, mock::{DEFAULT_SOCKET_PATH, serve}};
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -10,7 +10,9 @@ async fn main() -> Result<()> {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(DEFAULT_SOCKET_PATH));
 
-    eprintln!("mock daemon listening on {}", socket.display());
+    init_tracing();
+
+    tracing::info!("mock daemon listening on {}", socket.display());
     serve(socket).await?;
 
     Ok(())

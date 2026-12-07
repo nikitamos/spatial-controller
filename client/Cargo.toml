@@ -23,6 +23,9 @@ tokio = { version = "1.54.1", features = [
 tokio-stream = { version = "0.1.19", features = ["net"] }
 tonic = "0.14.6"
 tonic-prost = "0.14.6"
+tower = "0.5"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 
 [build-dependencies]
 tonic-prost-build = "0.14.6"

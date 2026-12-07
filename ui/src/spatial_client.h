@@ -6,12 +6,13 @@
 #include <memory>
 
 #include <QtGrpc/qgrpccallreply.h>
+#include <QtGrpc/qgrpchttp2channel.h>
 #include <QtGrpc/qgrpcstream.h>
 
 #include "daemon.qpb.h"
 #include "daemon_client.grpc.qpb.h"
 
-class SpatialLocalChannel;
+// class SpatialLocalChannel;
 
 /// Thin wrapper around the generated QtGrpc client.
 ///
@@ -43,6 +44,6 @@ public:
 
 private:
     QUrl m_socketUrl;
-    std::shared_ptr<SpatialLocalChannel> m_channel;
+    std::shared_ptr<QGrpcHttp2Channel> m_channel;
     some::spatial::daemon::SpatialControllerDaemon::Client m_client;
 };

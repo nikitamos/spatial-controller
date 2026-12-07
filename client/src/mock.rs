@@ -97,7 +97,7 @@ impl SpatialControllerDaemon for MockDaemon {
         let (tx, rx) = mpsc::channel(32);
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(Duration::from_millis(20));
-            let mut step = 0_u32;
+            let mut step = 0_i32;
 
             loop {
                 ticker.tick().await;
@@ -127,7 +127,7 @@ impl SpatialControllerDaemon for MockDaemon {
         let (tx, rx) = mpsc::channel(32);
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(Duration::from_millis(20));
-            let mut step = 0_u32;
+            let mut step = 0_i32;
 
             loop {
                 ticker.tick().await;

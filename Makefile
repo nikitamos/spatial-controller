@@ -19,6 +19,9 @@ device-build-usb:
 device-run:
 	CC=$(DEVICE_CC) CFLAGS="$(DEVICE_CFLAGS)" cargo run $(DEVICE_CARGO_ARGS)
 
+device-attach:
+	probe-rs attach target/thumbv7em-none-eabihf/debug/spatial --chip STM32F411CE
+
 HOST_ARGS ?= device/target/thumbv7em-none-eabihf/debug/spatial
 
 host-build:
@@ -33,11 +36,8 @@ CMAKE ?= cmake
 CTEST ?= ctest
 UV ?= uv
 
-QT6121_PREFIX ?= /tmp/opencode/qt6121
 UI_BUILD_DIR ?= ui/build-qt6121
 UI_BUILD_TYPE ?= Debug
-UI_CMAKE_PREFIX_PATH ?= $(QT6121_PREFIX)/usr;/usr
-UI_QT6_DIR ?= $(QT6121_PREFIX)/usr/lib/cmake/Qt6
 UI_LD_LIBRARY_PATH ?= $(QT6121_PREFIX)/usr/lib
 DAEMON_SOCKET ?= /tmp/spatial-daemon.sock
 
@@ -61,19 +61,9 @@ python-protos:
 python-test: python-protos
 	cd blender && $(UV) run pytest
 
-qt6121-setup:
-	ui/tools/setup-qt6121.sh "$(QT6121_PREFIX)"
-
 ui-configure:
-	@test -f "$(UI_QT6_DIR)/Qt6Config.cmake" || { \
-		echo "Qt 6.12.1 prefix not found at $(QT6121_PREFIX)."; \
-		echo "Run 'make qt6121-setup' first, or override UI_QT6_DIR."; \
-		exit 1; \
-	}
 	$(CMAKE) -S ui -B $(UI_BUILD_DIR) -G Ninja \
-		-DCMAKE_BUILD_TYPE=$(UI_BUILD_TYPE) \
-		-DCMAKE_PREFIX_PATH="$(UI_CMAKE_PREFIX_PATH)" \
-		-DQt6_DIR="$(UI_QT6_DIR)"
+		-DCMAKE_BUILD_TYPE=$(UI_BUILD_TYPE)
 
 ui-build: ui-configure
 	$(CMAKE) --build $(UI_BUILD_DIR)

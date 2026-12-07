@@ -1,7 +1,7 @@
 use std::{env, path::PathBuf};
 
 use anyhow::Result;
-use client::{DEFAULT_SOCKET_PATH, daemon};
+use client::{DEFAULT_SOCKET_PATH, daemon, init_tracing};
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -11,7 +11,9 @@ async fn main() -> Result<()> {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(DEFAULT_SOCKET_PATH));
 
-    eprintln!("spatial daemon listening on {}", socket.display());
+    init_tracing();
+
+    tracing::info!("spatial daemon listening on {}", socket.display());
     daemon::serve(socket).await?;
 
     Ok(())

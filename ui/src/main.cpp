@@ -34,7 +34,7 @@ int main(int argc, char *argv[])
         QStringLiteral("Unix domain socket path of the daemon."),
         QStringLiteral("path"),
         qEnvironmentVariable("SPATIAL_DAEMON_SOCKET",
-                             QStringLiteral("/tmp/spatial-daemon.sock")));
+                             QStringLiteral("unix-abstract://spatial-daemon")));
     QCommandLineOption countOption(
         {QStringLiteral("n"), QStringLiteral("count")},
         QStringLiteral("Number of messages to print from each stream."),

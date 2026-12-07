@@ -5,6 +5,7 @@
 #include <QFileInfo>
 
 #include <QtProtobufWellKnownTypes/google/protobuf/empty.qpb.h>
+#include <qgrpchttp2channel.h>
 
 using some::spatial::daemon::LogEntry;
 using some::spatial::daemon::LogFilter;
@@ -26,12 +27,10 @@ QString socketPathFromUrl(const QUrl &url)
 } // namespace
 
 SpatialClient::SpatialClient(const QUrl &socketUrl, QObject *parent)
-    : QObject(parent)
-    , m_socketUrl(socketUrl)
-    , m_channel(std::make_shared<SpatialLocalChannel>(socketPathFromUrl(socketUrl)))
-    , m_client(this)
-{
-    m_client.attachChannel(m_channel);
+    : QObject(parent), m_socketUrl(socketUrl),
+      m_channel(std::make_shared<QGrpcHttp2Channel>(socketUrl)),
+      m_client(this) {
+  m_client.attachChannel(m_channel);
 }
 
 QUrl SpatialClient::urlForSocket(const QString &path)

@@ -1,6 +1,6 @@
 //! Live daemon: polls the USB controller and serves the gRPC service.
 
-use std::{path::Path, thread, time::Duration};
+use std::{path::Path, process::exit, thread, time::Duration};
 
 use docking::reports::{
     DeserializedReport,
@@ -22,68 +22,33 @@ pub async fn serve(path: impl AsRef<Path>) -> std::io::Result<()> {
 
     state.log(LogSeverity::Info, "spatial daemon starting");
 
-    match Controller::new() {
+    let (ctrl, join) = match Controller::new() {
         Ok(controller) => {
-            state.log(LogSeverity::Info, "controller connected");
-            spawn_publisher(controller, state.clone());
+            tracing::info!("controller connected");
+            controller.spawn_in_thread(Duration::from_millis(80))
         }
-        Err(error) => state.log(
-            LogSeverity::Error,
-            format!("failed to open controller: {error}"),
-        ),
-    }
+        Err(error) => {
+            tracing::error!("It seems the controller is not connected. Exiting.");
+            exit(1);
+        }
+    };
 
-    state.log(
-        LogSeverity::Info,
-        format!("serving gRPC on {}", path.display()),
-    );
 
     crate::service::serve(path, SpatialService::new(state)).await
 }
 
-fn spawn_publisher(controller: Controller, state: DaemonState) {
-    thread::spawn(move || {
-        let mut last_buttons = None;
-
-        loop {
-            match controller.try_poll() {
-                Ok(DeserializedReport::Rotation(rotation)) => {
-                    state.publish(Event::Rotation(raw_rotation(rotation)));
-                }
-                Ok(DeserializedReport::Position(position)) => {
-                    state.publish(Event::Position(raw_position(position)));
-                }
-                Ok(DeserializedReport::Buttons(buttons)) => {
-                    let raw = buttons.0;
-                    if last_buttons != Some(raw) {
-                        last_buttons = Some(raw);
-                        state.log(LogSeverity::Info, format!("buttons changed: 0x{raw:08x}"));
-                    }
-                }
-                Err(error) => {
-                    state.log(
-                        LogSeverity::Error,
-                        format!("failed to read controller report: {error}"),
-                    );
-                    thread::sleep(POLL_RETRY_DELAY);
-                }
-            }
-        }
-    });
-}
-
 fn raw_rotation(rotation: Rotation) -> RawRotation {
     RawRotation {
-        raw_x: rotation.rx as u32,
-        raw_y: rotation.ry as u32,
-        raw_z: rotation.rz as u32,
+        raw_x: rotation.rx as i32,
+        raw_y: rotation.ry as i32,
+        raw_z: rotation.rz as i32,
     }
 }
 
 fn raw_position(position: Position) -> RawPosition {
     RawPosition {
-        raw_x: position.x as u32,
-        raw_y: position.y as u32,
-        raw_z: position.z as u32,
+        raw_x: position.x as i32,
+        raw_y: position.y as i32,
+        raw_z: position.z as i32,
     }
 }

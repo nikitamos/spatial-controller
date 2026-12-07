@@ -12,3 +12,5 @@ __pycache__/
 # C++ build trees and in-source CMake output
 /ui/build*/
 /ui/CMakeFiles/
+
+compile_commands.json

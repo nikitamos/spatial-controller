@@ -161,6 +161,7 @@ pub async fn serve(path: impl AsRef<Path>) -> std::io::Result<()> {
     let incoming = UnixListenerStream::new(listener);
 
     Server::builder()
+        .layer(tower_http::trace::TraceLayer::new_for_grpc())
         .add_service(SpatialControllerDaemonServer::new(MockDaemon))
         .serve_with_incoming(incoming)
         .await

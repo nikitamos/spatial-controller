@@ -12,43 +12,45 @@ use std::{
 
 use tokio::{
     net::UnixListener,
-    sync::{broadcast, mpsc},
+    sync::{
+        broadcast::{self, Receiver},
+        mpsc,
+    },
 };
 use tokio_stream::{
-    Stream,
-    wrappers::{ReceiverStream, UnixListenerStream},
+    Stream, StreamExt,
+    wrappers::{
+        BroadcastStream, ReceiverStream, UnixListenerStream, errors::BroadcastStreamRecvError,
+    },
 };
 use tonic::{Request, Response, Status, transport::Server};
+use tracing::Instrument;
 
-use crate::grpc::contracts::{
-    LogEntry, LogFilter, LogSeverity, RawPosition, RawRotation,
-    spatial_controller_daemon_server::{SpatialControllerDaemon, SpatialControllerDaemonServer},
+use crate::{
+    ControllerHandle, daemon,
+    grpc::contracts::{
+        LogEntry, LogFilter, LogSeverity, RawPosition, RawRotation,
+        spatial_controller_daemon_server::{
+            SpatialControllerDaemon, SpatialControllerDaemonServer,
+        },
+    },
 };
 
 const LOG_ORIGIN: &str = "host-daemon";
 const EVENT_BUFFER: usize = 1024;
 const CLIENT_BUFFER: usize = 64;
 
-type ResponseStream<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send + 'static>>;
-
-/// An event published to connected clients.
-#[derive(Clone, Debug)]
-pub enum Event {
-    Log(LogEntry),
-    Rotation(RawRotation),
-    Position(RawPosition),
-}
+type ResponseStream<T> =
+    Box<dyn Stream<Item = Result<T, tonic::Status>> + Unpin + Send + Sync + 'static>;
 
 /// Shared state for the daemon service.
 #[derive(Clone)]
 pub struct DaemonState {
-    events: broadcast::Sender<Event>,
     last_log: Arc<Mutex<LogEntry>>,
 }
 
 impl Default for DaemonState {
     fn default() -> Self {
-        let (events, _) = broadcast::channel(EVENT_BUFFER);
         let last_log = LogEntry {
             content: "spatial daemon started".to_owned(),
             origin: LOG_ORIGIN.to_owned(),
@@ -57,7 +59,6 @@ impl Default for DaemonState {
         };
 
         Self {
-            events,
             last_log: Arc::new(Mutex::new(last_log)),
         }
     }
@@ -68,30 +69,6 @@ impl DaemonState {
         Self::default()
     }
 
-    /// Publish an event to all current subscribers.
-    pub fn publish(&self, event: Event) {
-        println!("publishing event: {event:?}");
-        if let Event::Log(entry) = &event {
-            let mut last_log = self
-                .last_log
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            *last_log = entry.clone();
-        }
-
-        let _ = self.events.send(event);
-    }
-
-    /// Publish a daemon log entry.
-    pub fn log(&self, severity: LogSeverity, content: impl Into<String>) {
-        self.publish(Event::Log(LogEntry {
-            content: content.into(),
-            origin: LOG_ORIGIN.to_owned(),
-            severity: severity as i32,
-            timestamp: now_timestamp(),
-        }));
-    }
-
     /// Return the most recent log entry.
     pub fn last_log(&self) -> LogEntry {
         self.last_log
@@ -99,21 +76,18 @@ impl DaemonState {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
     }
-
-    fn subscribe(&self) -> broadcast::Receiver<Event> {
-        self.events.subscribe()
-    }
 }
 
 /// Tonic service implementation.
 #[derive(Clone)]
 pub struct SpatialService {
     state: DaemonState,
+    controller: ControllerHandle,
 }
 
 impl SpatialService {
-    pub fn new(state: DaemonState) -> Self {
-        Self { state }
+    pub fn new(state: DaemonState, controller: ControllerHandle) -> Self {
+        Self { state, controller }
     }
 
     pub fn state(&self) -> &DaemonState {
@@ -132,15 +106,15 @@ impl SpatialControllerDaemon for SpatialService {
         let min_severity = LogSeverity::try_from(request.into_inner().min_severity)
             .map_err(|_| Status::invalid_argument("unknown log severity"))?;
 
-        let stream = event_stream(&self.state, move |event| match event {
-            Event::Log(entry) => LogSeverity::try_from(entry.severity)
-                .ok()
-                .filter(|severity| *severity >= min_severity)
-                .map(|_| entry),
-            _ => None,
-        });
+        // let stream = event_stream(&self.state, move |event| match event {
+        //     Event::Log(entry) => LogSeverity::try_from(entry.severity)
+        //         .ok()
+        //         .filter(|severity| *severity >= min_severity)
+        //         .map(|_| entry),
+        //     _ => None,
+        // });
 
-        Ok(Response::new(stream))
+        Ok(Response::new(Box::new(tokio_stream::empty())))
     }
 
     async fn last_log(&self, _request: Request<()>) -> Result<Response<LogEntry>, Status> {
@@ -153,11 +127,8 @@ impl SpatialControllerDaemon for SpatialService {
         &self,
         _request: Request<()>,
     ) -> Result<Response<Self::RawRotationsStream>, Status> {
-        let stream = event_stream(&self.state, |event| match event {
-            Event::Rotation(rotation) => Some(rotation),
-            _ => None,
-        });
-
+        let stream =
+            Self::map_box_receiver(self.controller.subscribe_rotation(), daemon::raw_rotation);
         Ok(Response::new(stream))
     }
 
@@ -167,12 +138,32 @@ impl SpatialControllerDaemon for SpatialService {
         &self,
         _request: Request<()>,
     ) -> Result<Response<Self::RawPositionsStream>, Status> {
-        let stream = event_stream(&self.state, |event| match event {
-            Event::Position(position) => Some(position),
-            _ => None,
-        });
+        let stream =
+            Self::map_box_receiver(self.controller.subscribe_position(), daemon::raw_position);
 
         Ok(Response::new(stream))
+    }
+}
+
+impl SpatialService {
+    fn wrap_receiver<T: Clone + Send + 'static>(
+        recv: Receiver<T>,
+    ) -> impl Stream<Item = Result<T, tonic::Status>> + Send + Sync + 'static {
+        BroadcastStream::new(recv).map(|x| {
+            x.map_err(|e| match e {
+                BroadcastStreamRecvError::Lagged(l) => {
+                    // TODO: instrument the stream properly
+                    tracing::warn!(count = l, "some reports were lost");
+                    tonic::Status::data_loss("reports lost")
+                }
+            })
+        })
+    }
+    fn map_box_receiver<T: Clone + Send + 'static, U: Clone + Send + 'static>(
+        recv: Receiver<T>,
+        mapper: impl FnMut(T) -> U + Send + Sync + Clone + 'static,
+    ) -> ResponseStream<U> {
+        Box::new(Self::wrap_receiver(recv).map(move |x| x.map(mapper.clone())))
     }
 }
 
@@ -191,39 +182,11 @@ pub async fn serve(
     let incoming = UnixListenerStream::new(listener);
 
     Server::builder()
+        .layer(tower_http::trace::TraceLayer::new_for_grpc())
         .add_service(SpatialControllerDaemonServer::new(service))
         .serve_with_incoming(incoming)
         .await
         .map_err(std::io::Error::other)
-}
-
-fn event_stream<T, F>(state: &DaemonState, mut map: F) -> ResponseStream<T>
-where
-    T: Send + 'static,
-    F: FnMut(Event) -> Option<T> + Send + 'static,
-{
-    let mut events = state.subscribe();
-    let (tx, rx) = mpsc::channel(CLIENT_BUFFER);
-
-    tokio::spawn(async move {
-        loop {
-            match events.recv().await {
-                Ok(event) => {
-                    let Some(item) = map(event) else {
-                        continue;
-                    };
-
-                    if tx.send(Ok(item)).await.is_err() {
-                        break;
-                    }
-                }
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(broadcast::error::RecvError::Closed) => break,
-            }
-        }
-    });
-
-    Box::pin(ReceiverStream::new(rx))
 }
 
 fn now_timestamp() -> String {

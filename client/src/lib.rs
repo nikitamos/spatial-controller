@@ -74,8 +74,7 @@ impl Controller {
     pub fn try_poll(&self) -> Result<DeserializedReport> {
         let mut buf = [0; REPORT_BUFFER_SIZE];
         let size = self.device.read(&mut buf)?;
-        println!("deserialize_report called");
-        dbg!(deserialize_report(&buf[..size]).ok_or_else(|| Error::ReportDescriptor))
+        deserialize_report(&buf[..size]).ok_or_else(|| Error::ReportDescriptor)
     }
 
     pub fn spawn_in_thread(
@@ -84,18 +83,25 @@ impl Controller {
     ) -> (ControllerHandle, std::thread::JoinHandle<()>) {
         let handle = self.handle.clone();
         let join = std::thread::spawn(move || {
+            let span = tracing::info_span!("hid_listener");
+            let _guard = span.enter();
             loop {
                 match self.try_poll() {
                     Ok(r) => match r {
+                        // Error can occur if and only if there are no active
+                        // receivers, which is not an error from the domain perspective
                         DeserializedReport::Position(position) => {
-                            let _ = dbg!(self.handle.position.send(position));
+                            let _ = self.handle.position.send(position);
                         }
                         DeserializedReport::Rotation(rotation) => {
-                            let _ = dbg!(self.handle.rotation.send(rotation));
+                            let _ = self.handle.rotation.send(rotation);
                         }
                         DeserializedReport::Buttons(buttons) => todo!(),
                     },
-                    Err(e) => eprintln!("{e}"),
+                    Err(Error::ReportDescriptor) => tracing::error!("invalid report descriptor"),
+                    Err(Error::HidApi(e)) => {
+                        tracing::error!(error=%e,"device communication failed")
+                    }
                 }
                 std::thread::sleep(interval);
             }

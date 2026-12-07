@@ -6,13 +6,13 @@ pub mod service;
 /// Default Unix domain socket path used by the daemon and its clients.
 pub const DEFAULT_SOCKET_PATH: &str = "\0spatial-daemon";
 
-use std::{collections::VecDeque, pin::Pin, time::Duration};
+use std::{any::Any, collections::VecDeque, pin::Pin, thread::JoinHandle, time::Duration};
 
 use docking::reports::{
     DeserializedReport, REPORT_BUFFER_SIZE, deserialize_report,
     nav::{Position, Rotation},
 };
-use hidapi::{HidApi, HidDevice};
+use hidapi::{HidApi, HidDevice, HidError};
 use tokio::sync::broadcast;
 use tower::Service;
 use tracing::level_filters::LevelFilter;
@@ -22,6 +22,8 @@ use tracing_subscriber::EnvFilter;
 pub enum Error {
     #[error("HID error: {0}")]
     HidApi(#[from] hidapi::HidError),
+    #[error("Device is not connected")]
+    NoDevice,
     #[error("Invalid report descriptor")]
     ReportDescriptor,
 }
@@ -30,21 +32,15 @@ type Result<T, E = Error> = std::result::Result<T, E>;
 
 pub struct ControllerConfig {}
 
-#[derive(Debug, Clone)]
+#[derive(Clone, Debug)]
 pub struct ControllerHandle {
     rotation: broadcast::Sender<Rotation>,
     position: broadcast::Sender<Position>,
     log: broadcast::Sender<()>,
+    // join: JoinHandle<()>,
 }
 
 impl ControllerHandle {
-    fn new() -> Self {
-        ControllerHandle {
-            rotation: broadcast::Sender::new(4),
-            position: broadcast::Sender::new(4),
-            log: broadcast::Sender::new(4),
-        }
-    }
     pub fn subscribe_rotation(&self) -> broadcast::Receiver<Rotation> {
         self.rotation.subscribe()
     }
@@ -56,57 +52,82 @@ impl ControllerHandle {
     }
 }
 
-#[derive(Debug)]
 pub struct Controller {
-    device: HidDevice,
-    handle: ControllerHandle,
+    rotation: broadcast::Sender<Rotation>,
+    position: broadcast::Sender<Position>,
+    log: broadcast::Sender<()>,
+    hidapi: HidApi,
+    device: Option<HidDevice>,
 }
 
 impl Controller {
-    pub fn new() -> Result<Self> {
-        let device = HidApi::new()?.open(0xC0DE, 0xCAFE)?;
-        Ok(Self {
-            device,
-            handle: ControllerHandle::new(),
-        })
-    }
-
-    pub fn try_poll(&self) -> Result<DeserializedReport> {
+    fn try_poll(&self) -> Result<DeserializedReport> {
         let mut buf = [0; REPORT_BUFFER_SIZE];
-        let size = self.device.read(&mut buf)?;
-        deserialize_report(&buf[..size]).ok_or_else(|| Error::ReportDescriptor)
+        if let Some(ref device) = self.device {
+            let size = device.read(&mut buf)?;
+            deserialize_report(&buf[..size]).ok_or_else(|| Error::ReportDescriptor)
+        } else {
+            Err(Error::NoDevice)
+        }
     }
 
-    pub fn spawn_in_thread(
-        self,
-        interval: Duration,
-    ) -> (ControllerHandle, std::thread::JoinHandle<()>) {
-        let handle = self.handle.clone();
-        let join = std::thread::spawn(move || {
-            let span = tracing::info_span!("hid_listener");
-            let _guard = span.enter();
-            loop {
-                match self.try_poll() {
-                    Ok(r) => match r {
-                        // Error can occur if and only if there are no active
-                        // receivers, which is not an error from the domain perspective
-                        DeserializedReport::Position(position) => {
-                            let _ = self.handle.position.send(position);
-                        }
-                        DeserializedReport::Rotation(rotation) => {
-                            let _ = self.handle.rotation.send(rotation);
-                        }
-                        DeserializedReport::Buttons(buttons) => todo!(),
-                    },
-                    Err(Error::ReportDescriptor) => tracing::error!("invalid report descriptor"),
-                    Err(Error::HidApi(e)) => {
-                        tracing::error!(error=%e,"device communication failed")
-                    }
-                }
-                std::thread::sleep(interval);
+    pub fn serve(interval: Duration) -> Result<(ControllerHandle, JoinHandle<()>)> {
+        let hidapi = HidApi::new()?;
+        let controller = Self {
+            rotation: broadcast::Sender::new(4),
+            position: broadcast::Sender::new(4),
+            log: broadcast::Sender::new(4),
+            hidapi,
+            device: None,
+        };
+        let handle = ControllerHandle {
+            rotation: controller.rotation.clone(),
+            position: controller.position.clone(),
+            log: controller.log.clone(),
+        };
+        
+        Ok((handle, std::thread::spawn(move || controller.serve_impl(interval)),))
+    }
+
+    #[tracing::instrument(name = "hid_listener", skip(self,interval))]
+    fn serve_impl(mut self, interval: Duration) {
+        loop {
+            if !self.try_open() {
+                continue;
             }
-        });
-        (handle, join)
+            match self.try_poll() {
+                Ok(r) => match r {
+                    // Error can occur if and only if there are no active
+                    // receivers, which is not an error from the domain perspective
+                    DeserializedReport::Position(position) => {
+                        let _ = self.position.send(position);
+                    }
+                    DeserializedReport::Rotation(rotation) => {
+                        let _ = self.rotation.send(rotation);
+                    }
+                    DeserializedReport::Buttons(buttons) => todo!(),
+                },
+                Err(Error::ReportDescriptor) => tracing::error!("invalid report descriptor"),
+                Err(Error::NoDevice | Error::HidApi(HidError::HidApiError { .. })) => {
+                    // device probably disconnected
+                    tracing::info!("device disconnected");
+                    self.device = None;
+                }
+                Err(Error::HidApi(error)) => {
+                    tracing::error!(error=%error,"device communication failed")
+                }
+            }
+            std::thread::sleep(interval);
+        }
+    }
+    fn try_open(&mut self) -> bool {
+        if self.device.is_none() {
+            self.device = self.hidapi.open(0xC0DE, 0xCAFE).ok();
+            if self.device.is_some() {
+                tracing::info!("device connected")
+            }
+        }
+        self.device.is_some()
     }
 }
 

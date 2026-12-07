@@ -20,13 +20,13 @@ pub async fn serve(path: impl AsRef<Path>) -> std::io::Result<()> {
     let path = path.as_ref();
     let state = DaemonState::new();
 
-    let (ctrl, join) = match Controller::new() {
-        Ok(controller) => {
+    let (ctrl, join) = match Controller::serve(Duration::from_millis(80)) {
+        Ok(x) => {
             tracing::info!("controller connected");
-            controller.spawn_in_thread(Duration::from_millis(80))
+            x
         }
         Err(error) => {
-            tracing::error!(error=%error, "controller seems to be not connected. Exiting.");
+            tracing::error!(error=%error, "failed to setup the controller");
             exit(1);
         }
     };

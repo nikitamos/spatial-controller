@@ -17,7 +17,7 @@ use tokio_stream::{
 use tonic::{Request, Response, Status, transport::Server};
 
 use crate::{
-    ControllerHandle, daemon,
+    ControllerEventSource, ControllerHandle, daemon,
     grpc::contracts::{
         LogEntry, LogFilter, LogSeverity, RawPosition, RawRotation,
         spatial_controller_daemon_server::{
@@ -68,13 +68,13 @@ impl DaemonState {
 
 /// Tonic service implementation.
 #[derive(Clone)]
-pub struct SpatialService {
+pub struct SpatialService<Ctrl: ControllerEventSource + Clone = ControllerHandle> {
     state: DaemonState,
-    controller: ControllerHandle,
+    controller: Ctrl,
 }
 
-impl SpatialService {
-    pub fn new(state: DaemonState, controller: ControllerHandle) -> Self {
+impl<C: ControllerEventSource + Clone> SpatialService<C> {
+    pub fn new(state: DaemonState, controller: C) -> Self {
         Self { state, controller }
     }
 
@@ -84,7 +84,7 @@ impl SpatialService {
 }
 
 #[tonic::async_trait]
-impl SpatialControllerDaemon for SpatialService {
+impl<C: ControllerEventSource + Clone> SpatialControllerDaemon for SpatialService<C> {
     type WatchLogsStream = ResponseStream<LogEntry>;
 
     async fn watch_logs(
@@ -133,7 +133,7 @@ impl SpatialControllerDaemon for SpatialService {
     }
 }
 
-impl SpatialService {
+impl<C: ControllerEventSource + Clone> SpatialService<C> {
     fn wrap_receiver<T: Clone + Send + 'static>(
         recv: Receiver<T>,
     ) -> impl Stream<Item = Result<T, tonic::Status>> + Send + Sync + 'static {

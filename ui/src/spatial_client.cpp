@@ -1,7 +1,5 @@
 #include "spatial_client.h"
 
-#include "spatial_local_channel.h"
-
 #include <QFileInfo>
 
 #include <QtProtobufWellKnownTypes/google/protobuf/empty.qpb.h>

@@ -39,14 +39,20 @@ pub struct ControllerHandle {
     // join: JoinHandle<()>,
 }
 
-impl ControllerHandle {
-    pub fn subscribe_rotation(&self) -> broadcast::Receiver<Rotation> {
+pub trait ControllerEventSource: Send + Sync + 'static {
+    fn subscribe_rotation(&self) -> broadcast::Receiver<Rotation>;
+    fn subscribe_position(&self) -> broadcast::Receiver<Position>;
+    fn subscribe_logs(&self) -> broadcast::Receiver<()>;
+}
+
+impl ControllerEventSource for ControllerHandle {
+    fn subscribe_rotation(&self) -> broadcast::Receiver<Rotation> {
         self.rotation.subscribe()
     }
-    pub fn subscribe_position(&self) -> broadcast::Receiver<Position> {
+    fn subscribe_position(&self) -> broadcast::Receiver<Position> {
         self.position.subscribe()
     }
-    pub fn subscribe_logs(&self) -> broadcast::Receiver<()> {
+    fn subscribe_logs(&self) -> broadcast::Receiver<()> {
         self.log.subscribe()
     }
 }

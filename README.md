@@ -10,66 +10,62 @@ in 3D modeling software, such as Blender.
 
 ## Status: Work-in-progress
 
+## Prerequisites
+### Device firmware
+1. Rust & Cargo 1.98+
+2. C compiler supporting the `thumbv7em-none-eabihf` target.
+3. Standard C library headers for the `thumbv7em-none-eabihf`.
+
+### Host daemon
+1. Rust & Cargo 1.98+
+2. protoc
+
+### Blender plugin
+1. uv
+2. protoc
+
+### UI Control Panel
+1. C++23-compatible compiler (preferable Clang)
+2. CMake 4.0+
+3. Qt6, including the following modules:
+   - Core
+   - Grpc
+   - Network
+   - Protobuf
+   - ProtobufWellKnownTypes
+   - Test
+4. protoc
+
+
+## Quickstart on Linux
+For convenience, most development commands are defined in the `Makefile`.
+Refer to the `make help` command for the full list available commands.
+Some of the common commands are give in the table below.
+| Command            | Description                                |
+|--------------------|--------------------------------------------|
+| `device-run`       | Build device firmware and flush the device |
+| `daemon-run`       | Run the daemon |
+| `mock-daemon`      | Run the mock daemon |
+| `ui-build`         | Build UI (using CMake) |
+| `compile_commands` | Creates symlink to CMake-generated `compile_commands.json` in the repository root |
+| `test`             | Run all tests |
+
+Device compilation uses Clang with GCC headers to compile C code.
+This can be overridden using the `DEVICE_CC` and `DEVICE_CFLAGS` environment
+variables.
+
 ## Repository layout
+The repository is split into two VS Code (as well as Cargo) workspaces:
+one for device and one for the host development.
+For device development, open the `device.code-workspace`,
+and for host development, open the `host.code-workspace`
+using the `File > Open Workspace from File` menu.
 
 | Path | Contents |
 | --- | --- |
-| `contracts/daemon.proto` | gRPC service and message definitions |
-| `client/` | Rust daemon, host-side controller code, gRPC types, and mock daemon |
+| `contracts/` | gRPC service and message definitions |
+| `client/` | Host-side gRPC service |
 | `blender/` | Python client for Blender integrations |
-| `ui/` | Qt 6 C++ client and command-line UI |
+| `ui/` | Qt 6 C++ client |
 | `device/` | Embedded firmware |
-| `docking/` | Shared report decoding |
-
-## Host clients
-
-Both host clients talk to the daemon over a Unix domain socket. The default
-socket path is `/tmp/spatial-daemon.sock`; pass `--socket PATH` or set
-`SPATIAL_DAEMON_SOCKET` to override it.
-
-Start the real daemon, which opens the USB HID controller and streams its
-reports and daemon logs over the socket:
-
-```sh
-make daemon-run
-# or: cargo run -p client --bin spatial-daemon -- /tmp/spatial-daemon.sock
-```
-
-For development without the USB device, use the mock daemon instead:
-
-```sh
-make mock-daemon
-./target/debug/mock_daemon /tmp/spatial-daemon.sock
-```
-
-The Python client is documented in [`blender/README.md`](blender/README.md)
-and the C++/Qt client in [`ui/README.md`](ui/README.md).
-
-Quick examples:
-
-```sh
-cd blender
-uv sync
-uv run spatial-blender --socket /tmp/spatial-daemon.sock last-log
-# Regenerate the checked-in stubs after changing contracts/daemon.proto:
-# uv run python scripts/generate_protos.py
-```
-
-```sh
-make qt6121-setup
-make ui-build
-LD_LIBRARY_PATH=/tmp/opencode/qt6121/usr/lib \
-    ./ui/build-qt6121/spatial-ui --socket /tmp/spatial-daemon.sock --count 2
-```
-
-## Tests
-
-```sh
-make host-test    # Rust tests, including mock and live-service round trips
-make python-test  # generates Python stubs, then runs pytest
-make ui-test      # builds and runs the QtTest integration suite
-```
-
-`make test` runs all three. `make ui-test` requires the local Qt 6.12.1 prefix
-created by `make qt6121-setup`; the reason is explained in
-[`ui/README.md`](ui/README.md).
+| `docking/` | Interface between device and the host |

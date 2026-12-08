@@ -6,10 +6,7 @@ set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# SpatialLocalChannel uses private QtNetwork HTTP/2 classes, so the client is
-# tied to the exact Qt build it was compiled against. See ui/README.md for the
-# local Qt 6.12.1 prefix used when the distribution packages are out of sync.
-find_package(Qt6 6.12 REQUIRED COMPONENTS
+find_package(Qt6 REQUIRED COMPONENTS
     Core
     Grpc
     Network
@@ -17,9 +14,8 @@ find_package(Qt6 6.12 REQUIRED COMPONENTS
     ProtobufWellKnownTypes
     Test
 )
-find_package(Qt6NetworkPrivate REQUIRED)
 
-qt_standard_project_setup(REQUIRES 6.12)
+qt_standard_project_setup()
 
 set(SPATIAL_CONTRACTS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../contracts")
 
@@ -47,8 +43,6 @@ target_link_libraries(spatial_grpc PUBLIC
 qt_add_library(spatial_client STATIC
     src/spatial_client.cpp
     src/spatial_client.h
-    src/spatial_local_channel.cpp
-    src/spatial_local_channel.h
 )
 
 target_include_directories(spatial_client PUBLIC
@@ -59,7 +53,6 @@ target_link_libraries(spatial_client PUBLIC
     Qt6::Core
     Qt6::Grpc
     Qt6::Network
-    Qt6::NetworkPrivate
     Qt6::Protobuf
     Qt6::ProtobufWellKnownTypes
     spatial_proto

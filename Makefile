@@ -8,24 +8,21 @@ DEVICE_CARGO_ARGS=\
 	--target thumbv7em-none-eabihf \
 	--config device/.cargo/config.toml \
 	$(DEVICE_FEATURE_ARGS)
+CMAKE_EXPORT_COMPILE_COMMANDS=ON
 
-device-build:
+device-build: ## Build device firmware
 	CC=$(DEVICE_CC) CFLAGS="$(DEVICE_CFLAGS)" cargo build $(DEVICE_CARGO_ARGS)
 
-# Build the firmware with defmt logs sent over USB CDC-ACM.
-device-build-usb:
+device-build-usb: ## Build the device firmware with USB logging enabled
 	$(MAKE) device-build DEVICE_FEATURES=usb-logging
 
-device-run:
+device-run: ## Build device firmware and flush the device
 	CC=$(DEVICE_CC) CFLAGS="$(DEVICE_CFLAGS)" cargo run $(DEVICE_CARGO_ARGS)
 
-device-attach:
+device-attach: ## Attach probe-rs to the connected device
 	probe-rs attach target/thumbv7em-none-eabihf/debug/spatial --chip STM32F411CE
 
 HOST_ARGS ?= device/target/thumbv7em-none-eabihf/debug/spatial
-
-host-build:
-	cargo build -p client
 
 host-run:
 	cargo run -p client -- $(HOST_ARGS)
@@ -36,40 +33,46 @@ CMAKE ?= cmake
 CTEST ?= ctest
 UV ?= uv
 
-UI_BUILD_DIR ?= ui/build-qt6121
+UI_BUILD_DIR ?= ui/build
 UI_BUILD_TYPE ?= Debug
-UI_LD_LIBRARY_PATH ?= $(QT6121_PREFIX)/usr/lib
 DAEMON_SOCKET ?= /tmp/spatial-daemon.sock
 
-.PHONY: daemon daemon-run mock-daemon host-test python-protos python-test qt6121-setup ui-configure ui-build ui-test test
+.PHONY: daemon daemon-run mock-daemon host-test python-protos python-test ui-configure ui-build ui-test test compile_commands
 
-daemon:
-	$(CARGO) build -p client --bin spatial-daemon
+daemon: ## Build the daemon
+	$(CARGO) build -p client
 
-daemon-run:
+daemon-run: ## Run the daemon
 	$(CARGO) run -p client --bin spatial-daemon -- $(DAEMON_SOCKET)
 
-mock-daemon:
-	$(CARGO) build -p client --bin mock_daemon
+mock-daemon: ## Run the mock daemon
+	$(CARGO) run -p client --bin mock_daemon
 
-host-test:
+host-test: ## Run all tests for Rust client code
 	$(CARGO) test --workspace
 
-python-protos:
+python-protos: ## Compile protobufs for Python module
 	cd blender && $(UV) run python scripts/generate_protos.py
 
-python-test: python-protos
+python-test: python-protos ## Run Python tests
 	cd blender && $(UV) run pytest
 
-ui-configure:
+ui-configure: ## Configure CMake build of the UI
 	$(CMAKE) -S ui -B $(UI_BUILD_DIR) -G Ninja \
 		-DCMAKE_BUILD_TYPE=$(UI_BUILD_TYPE)
 
-ui-build: ui-configure
+ui-build: ui-configure ## Build UI (using CMake)
 	$(CMAKE) --build $(UI_BUILD_DIR)
 
-ui-test: ui-build
-	LD_LIBRARY_PATH="$(UI_LD_LIBRARY_PATH)" \
-		$(CTEST) --test-dir $(UI_BUILD_DIR) --output-on-failure
+ui-test: ui-build ## Run UI tests
+	$(CTEST) --test-dir $(UI_BUILD_DIR) --output-on-failure
 
-test: host-test python-test ui-test
+test: host-test python-test ui-test ## Run all tests
+
+compile_commands: ui-configure ## Symlinks compile_commands.json in the repository root
+	rm -f compile_commands.json
+	ln -s $(UI_BUILD_DIR)/compile_commands.json compile_commands.json
+
+help: ## Show this help message
+	@grep -hE '^[a-zA-Z0-9_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
+		awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-18s\033[0m %s\n", $$1, $$2}'

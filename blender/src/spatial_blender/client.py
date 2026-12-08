@@ -18,8 +18,8 @@ SOCKET_ENV_VAR = "SPATIAL_DAEMON_SOCKET"
 
 
 def socket_target(socket_path: str) -> str:
-    """Convert a filesystem socket path into a gRPC target string."""
-    
+    """Convert an abstract socket name into a gRPC target string."""
+
     if socket_path.startswith(("unix:", "unix-abstract:", "http:")):
         return socket_path
 
@@ -37,10 +37,8 @@ class SpatialClient:
     ) -> None:
         self._owns_channel = channel is None
         if channel is None:
-            socket = socket_target(socket_path or DEFAULT_SOCKET_PATH)
-            print(socket)
             channel = grpc.insecure_channel(
-                socket,
+                socket_target(socket_path or DEFAULT_SOCKET_PATH),
                 options=(("grpc.default_authority", "localhost"),),
             )
         self._channel = channel

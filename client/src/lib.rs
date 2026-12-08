@@ -17,6 +17,22 @@ use tokio::sync::broadcast;
 use tracing::level_filters::LevelFilter;
 use tracing_subscriber::EnvFilter;
 
+/// Turn an abstract socket name into the path form expected by
+/// [`tokio::net::UnixListener::bind`].
+///
+/// Abstract sockets live in the kernel's abstract namespace rather than on the
+/// filesystem, so the name is prefixed with the abstract-namespace marker (a NUL
+/// byte) unless the caller already supplied it.
+pub fn abstract_socket_path(name: impl AsRef<str>) -> std::path::PathBuf {
+    let name = name.as_ref();
+
+    if name.starts_with('\0') {
+        std::path::PathBuf::from(name)
+    } else {
+        std::path::PathBuf::from(format!("\0{name}"))
+    }
+}
+
 #[derive(thiserror::Error, Debug)]
 pub enum Error {
     #[error("HID error: {0}")]

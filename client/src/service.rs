@@ -155,18 +155,12 @@ impl<C: ControllerEventSource + Clone> SpatialService<C> {
     }
 }
 
-/// Serve the daemon gRPC service on a Unix domain socket.
+/// Serve the daemon gRPC service on an abstract Unix domain socket.
 pub async fn serve(
     path: impl AsRef<std::path::Path>,
     service: SpatialService,
 ) -> std::io::Result<()> {
-    let path = path.as_ref();
-
-    if path.exists() {
-        std::fs::remove_file(path)?;
-    }
-
-    let listener = UnixListener::bind(path)?;
+    let listener = UnixListener::bind(path.as_ref())?;
     let incoming = UnixListenerStream::new(listener);
 
     Server::builder()

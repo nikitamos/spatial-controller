@@ -5,7 +5,14 @@ from __future__ import annotations
 import itertools
 
 from spatial_blender import SpatialClient
+from spatial_blender.client import socket_target
 from spatial_blender.proto import daemon_pb2
+
+
+def test_socket_target_uses_abstract_namespace() -> None:
+    assert socket_target("spatial-daemon") == "unix-abstract:spatial-daemon"
+    assert socket_target("unix-abstract:other") == "unix-abstract:other"
+    assert socket_target("http://localhost:5000") == "http://localhost:5000"
 
 
 def test_last_log(mock_socket: str) -> None:

@@ -10,7 +10,6 @@ use crate::{
     service::{DaemonState, SpatialService},
 };
 
-
 /// Start the controller poller and serve the gRPC API on `path`.
 pub async fn serve(path: impl AsRef<Path>) -> std::io::Result<()> {
     let path = path.as_ref();

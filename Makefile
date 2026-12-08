@@ -34,9 +34,10 @@ UV ?= uv
 
 UI_BUILD_DIR ?= ui/build
 UI_BUILD_TYPE ?= Debug
-DAEMON_SOCKET ?= /tmp/spatial-daemon.sock
+# Abstract Unix socket name shared by the daemon, mock daemon, and UI.
+DAEMON_SOCKET ?= spatial-daemon
 
-.PHONY: daemon daemon-run mock-daemon host-test python-protos python-test ui-configure ui-build ui-test test compile_commands
+.PHONY: daemon daemon-run mock-daemon host-test python-protos python-test ui-configure ui-build ui-run ui-test test compile_commands
 
 daemon: ## Build the daemon
 	$(CARGO) build -p client
@@ -45,7 +46,7 @@ daemon-run: ## Run the daemon
 	$(CARGO) run -p client --bin spatial-daemon -- $(DAEMON_SOCKET)
 
 mock-daemon: ## Run the mock daemon
-	$(CARGO) run -p client --bin mock_daemon
+	$(CARGO) run -p client --bin mock_daemon -- $(DAEMON_SOCKET)
 
 host-test: ## Run all tests for Rust client code
 	$(CARGO) test --workspace
@@ -64,8 +65,8 @@ ui-configure: ## Configure CMake build of the UI
 ui-build: ui-configure ## Build UI (using CMake)
 	$(CMAKE) --build $(UI_BUILD_DIR)
 
-ui-run: ui-build
-	sh -c $(UI_BUILD_DIR)/spatial-ui
+ui-run: ui-build ## Run the UI against the shared daemon socket
+	$(UI_BUILD_DIR)/spatial-ui --socket $(DAEMON_SOCKET)
 
 ui-test: ui-build ## Run UI tests
 	$(CTEST) --test-dir $(UI_BUILD_DIR) --output-on-failure

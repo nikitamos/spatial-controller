@@ -1,21 +1,22 @@
-use std::{env, path::PathBuf};
+use std::env;
 
 use anyhow::Result;
-use client::{
-    init_tracing,
-    mock::{DEFAULT_SOCKET_PATH, serve},
-};
+use client::{DEFAULT_SOCKET_PATH, abstract_socket_path, init_tracing, mock::serve};
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let socket = env::args()
+    let name = env::args()
         .nth(1)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_SOCKET_PATH));
+        .or_else(|| env::var("SPATIAL_DAEMON_SOCKET").ok())
+        .unwrap_or_else(|| DEFAULT_SOCKET_PATH.to_owned());
+    let socket = abstract_socket_path(&name);
 
     init_tracing();
 
-    tracing::info!("mock daemon listening on {}", socket.display());
+    tracing::info!(
+        "mock daemon listening on abstract socket {}",
+        name.trim_start_matches('\0')
+    );
     serve(socket).await?;
 
     Ok(())

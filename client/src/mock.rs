@@ -149,15 +149,10 @@ impl SpatialControllerDaemon for MockDaemon {
     }
 }
 
-/// Runs the mock daemon on the given Unix domain socket until the server stops.
+/// Runs the mock daemon on the given abstract Unix domain socket until the
+/// server stops.
 pub async fn serve(path: impl AsRef<Path>) -> std::io::Result<()> {
-    let path = path.as_ref();
-
-    if path.exists() {
-        std::fs::remove_file(path)?;
-    }
-
-    let listener = UnixListener::bind(path)?;
+    let listener = UnixListener::bind(path.as_ref())?;
     let incoming = UnixListenerStream::new(listener);
 
     Server::builder()

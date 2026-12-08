@@ -1,6 +1,5 @@
-#include <QFile>
+#include <QCoreApplication>
 #include <QProcess>
-#include <QTemporaryDir>
 #include <QTimer>
 
 #include <optional>
@@ -64,26 +63,39 @@ private slots:
     void initTestCase();
     void cleanupTestCase();
 
+    void urlForSocketUsesAbstractNamespace();
+
     void lastLog();
     void watchLogsFiltersBySeverity();
     void rawRotations();
     void rawPositions();
 
 private:
-    QTemporaryDir m_dir;
+    bool daemonIsReady();
+
     QProcess m_daemon;
-    QString m_socketPath;
+    QString m_socketName;
 };
 
 void SpatialClientTest::initTestCase()
 {
-    QVERIFY2(m_dir.isValid(), "failed to create a temporary directory");
-    m_socketPath = m_dir.filePath(QStringLiteral("daemon.sock"));
+    // Abstract sockets live in the kernel namespace instead of the filesystem,
+    // so use a unique name to keep parallel test runs isolated.
+    m_socketName = QStringLiteral("spatial-test-%1")
+                       .arg(QCoreApplication::applicationPid());
 
     m_daemon.setProcessChannelMode(QProcess::ForwardedErrorChannel);
-    m_daemon.start(QStringLiteral(SPATIAL_MOCK_DAEMON), {m_socketPath});
+    m_daemon.start(QStringLiteral(SPATIAL_MOCK_DAEMON), {m_socketName});
     QVERIFY2(m_daemon.waitForStarted(kTimeoutMs), "failed to start the mock daemon");
-    QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(m_socketPath), 10000);
+    QTRY_VERIFY_WITH_TIMEOUT(daemonIsReady(), 10000);
+}
+
+bool SpatialClientTest::daemonIsReady()
+{
+    SpatialClient client(SpatialClient::urlForSocket(m_socketName));
+    auto reply = client.lastLog();
+    const auto status = waitForFinished(reply.get());
+    return status.has_value() && status->isOk();
 }
 
 void SpatialClientTest::cleanupTestCase()
@@ -93,9 +105,16 @@ void SpatialClientTest::cleanupTestCase()
         m_daemon.kill();
 }
 
+void SpatialClientTest::urlForSocketUsesAbstractNamespace()
+{
+    const QUrl url = SpatialClient::urlForSocket(QStringLiteral("spatial-daemon"));
+    QCOMPARE(url.scheme(), QStringLiteral("unix-abstract"));
+    QCOMPARE(url.host(), QStringLiteral("spatial-daemon"));
+}
+
 void SpatialClientTest::lastLog()
 {
-    SpatialClient client(SpatialClient::urlForSocket(m_socketPath));
+    SpatialClient client(SpatialClient::urlForSocket(m_socketName));
 
     auto reply = client.lastLog();
     const auto status = waitForFinished(reply.get());
@@ -111,7 +130,7 @@ void SpatialClientTest::lastLog()
 
 void SpatialClientTest::watchLogsFiltersBySeverity()
 {
-    SpatialClient client(SpatialClient::urlForSocket(m_socketPath));
+    SpatialClient client(SpatialClient::urlForSocket(m_socketName));
     auto stream = client.watchLogs(
         some::spatial::daemon::LogSeverityGadget::LogSeverity::LOG_SEVERITY_WARNING);
 
@@ -128,7 +147,7 @@ void SpatialClientTest::watchLogsFiltersBySeverity()
 
 void SpatialClientTest::rawRotations()
 {
-    SpatialClient client(SpatialClient::urlForSocket(m_socketPath));
+    SpatialClient client(SpatialClient::urlForSocket(m_socketName));
     auto stream = client.rawRotations();
 
     const auto rotations = collectMessages<RawRotation>(stream.get(), 3);
@@ -141,7 +160,7 @@ void SpatialClientTest::rawRotations()
 
 void SpatialClientTest::rawPositions()
 {
-    SpatialClient client(SpatialClient::urlForSocket(m_socketPath));
+    SpatialClient client(SpatialClient::urlForSocket(m_socketName));
     auto stream = client.rawPositions();
 
     const auto positions = collectMessages<RawPosition>(stream.get(), 3);

@@ -10,7 +10,7 @@ use std::{thread::JoinHandle, time::Duration};
 
 use docking::reports::{
     DeserializedReport, REPORT_BUFFER_SIZE, deserialize_report,
-    nav::{Position, Rotation},
+    nav::{Position, RawRotationMeasurements, Rotation},
 };
 use hidapi::{HidApi, HidDevice, HidError};
 use tokio::sync::broadcast;
@@ -52,13 +52,14 @@ pub struct ControllerHandle {
     rotation: broadcast::Sender<Rotation>,
     position: broadcast::Sender<Position>,
     log: broadcast::Sender<()>,
-    // join: JoinHandle<()>,
+    rot_mes: broadcast::Sender<RawRotationMeasurements>, // join: JoinHandle<()>,
 }
 
 pub trait ControllerEventSource: Send + Sync + 'static {
     fn subscribe_rotation(&self) -> broadcast::Receiver<Rotation>;
     fn subscribe_position(&self) -> broadcast::Receiver<Position>;
     fn subscribe_logs(&self) -> broadcast::Receiver<()>;
+    fn subscribe_rotation_measurements(&self) -> broadcast::Receiver<RawRotationMeasurements>;
 }
 
 impl ControllerEventSource for ControllerHandle {
@@ -71,11 +72,15 @@ impl ControllerEventSource for ControllerHandle {
     fn subscribe_logs(&self) -> broadcast::Receiver<()> {
         self.log.subscribe()
     }
+    fn subscribe_rotation_measurements(&self) -> broadcast::Receiver<RawRotationMeasurements> {
+        self.rot_mes.subscribe()
+    }
 }
 
 pub struct Controller {
     rotation: broadcast::Sender<Rotation>,
     position: broadcast::Sender<Position>,
+    rot_mes: broadcast::Sender<RawRotationMeasurements>,
     log: broadcast::Sender<()>,
     hidapi: HidApi,
     device: Option<HidDevice>,
@@ -98,12 +103,14 @@ impl Controller {
             rotation: broadcast::Sender::new(4),
             position: broadcast::Sender::new(4),
             log: broadcast::Sender::new(4),
+            rot_mes: broadcast::Sender::new(4),
             hidapi,
             device: None,
         };
         let handle = ControllerHandle {
             rotation: controller.rotation.clone(),
             position: controller.position.clone(),
+            rot_mes: controller.rot_mes.clone(),
             log: controller.log.clone(),
         };
 
@@ -130,7 +137,7 @@ impl Controller {
                         let _ = self.rotation.send(rotation);
                     }
                     DeserializedReport::RawRotationMeasurements(raw_rotation) => {
-                        tracing::info!(?raw_rotation);
+                        let _ = self.rot_mes.send(raw_rotation);
                     }
                     DeserializedReport::Buttons(_buttons) => todo!(),
                 },

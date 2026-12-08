@@ -9,6 +9,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use docking::reports::nav::RawRotationMeasurements;
 use tokio::{net::UnixListener, sync::broadcast::Receiver};
 use tokio_stream::{
     Stream, StreamExt,
@@ -19,7 +20,7 @@ use tonic::{Request, Response, Status, transport::Server};
 use crate::{
     ControllerEventSource, ControllerHandle, daemon,
     grpc::contracts::{
-        LogEntry, LogFilter, LogSeverity, RawPosition, RawRotation,
+        LogEntry, LogFilter, LogSeverity, RawPosition, RawRotation, RotationMeasurement,
         spatial_controller_daemon_server::{
             SpatialControllerDaemon, SpatialControllerDaemonServer,
         },
@@ -129,6 +130,19 @@ impl<C: ControllerEventSource + Clone> SpatialControllerDaemon for SpatialServic
         let stream =
             Self::map_box_receiver(self.controller.subscribe_position(), daemon::raw_position);
 
+        Ok(Response::new(stream))
+    }
+
+    type RotationMagneticFieldStream = ResponseStream<RotationMeasurement>;
+
+    async fn rotation_magnetic_field(
+        &self,
+        _request: tonic::Request<()>,
+    ) -> Result<Response<Self::RotationMagneticFieldStream>, Status> {
+        let stream = Self::map_box_receiver(
+            self.controller.subscribe_rotation_measurements(),
+            daemon::raw_rotation_measurement,
+        );
         Ok(Response::new(stream))
     }
 }

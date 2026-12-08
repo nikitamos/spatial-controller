@@ -2,11 +2,11 @@
 
 use std::{path::Path, process::exit, time::Duration};
 
-use docking::reports::nav::{Position, Rotation};
+use docking::reports::nav::{Position, RawRotationMeasurements, Rotation};
 
 use crate::{
     Controller,
-    grpc::contracts::{RawPosition, RawRotation},
+    grpc::contracts::{RawPosition, RawRotation, RotationMeasurement},
     service::{DaemonState, SpatialService},
 };
 
@@ -42,5 +42,26 @@ pub fn raw_position(position: Position) -> RawPosition {
         raw_x: position.x as i32,
         raw_y: position.y as i32,
         raw_z: position.z as i32,
+    }
+}
+
+pub fn raw_rotation_measurement(
+    RawRotationMeasurements {
+        tle_x,
+        tle_y,
+        tle_z,
+        mlx_x,
+        mlx_y,
+        mlx_z,
+    }: RawRotationMeasurements,
+) -> RotationMeasurement {
+    RotationMeasurement {
+        tle_x,
+        tle_y,
+        tle_z,
+        mlx_x,
+        mlx_y,
+        mlx_z,
+        timestamp_micros: 0,
     }
 }

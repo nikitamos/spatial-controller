@@ -15,8 +15,7 @@ use tokio_stream::{
 use tonic::{Request, Response, Status, transport::Server};
 
 use crate::grpc::contracts::{
-    LogEntry, LogFilter, LogSeverity, RawPosition, RawRotation,
-    spatial_controller_daemon_server::{SpatialControllerDaemon, SpatialControllerDaemonServer},
+    LogEntry, LogFilter, LogSeverity, RawPosition, RawRotation, RotationMeasurement, spatial_controller_daemon_server::{SpatialControllerDaemon, SpatialControllerDaemonServer},
 };
 
 pub use crate::DEFAULT_SOCKET_PATH;
@@ -146,6 +145,15 @@ impl SpatialControllerDaemon for MockDaemon {
         });
 
         Ok(Response::new(Box::pin(ReceiverStream::new(rx))))
+    }
+
+    type RotationMagneticFieldStream = ResponseStream<RotationMeasurement>;
+
+    async fn rotation_magnetic_field(
+        &self,
+        request: tonic::Request<()>,
+    ) -> Result<Response<Self::RotationMagneticFieldStream>, Status> {
+        Ok(Response::new(Box::pin(tokio_stream::empty())))
     }
 }
 

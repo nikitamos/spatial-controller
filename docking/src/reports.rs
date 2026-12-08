@@ -168,7 +168,7 @@ mod de {
     }
 
     use crate::reports::nav::*;
-    gen_report_deserializer!(Position, Rotation, Buttons);
+    gen_report_deserializer!(Position, Rotation, Buttons, RawRotationMeasurements);
 }
 
 pub use de::{DeserializedReport, deserialize_report};

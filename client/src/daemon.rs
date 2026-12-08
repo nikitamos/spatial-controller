@@ -10,7 +10,6 @@ use crate::{
     service::{DaemonState, SpatialService},
 };
 
-const POLL_RETRY_DELAY: Duration = Duration::from_millis(250);
 
 /// Start the controller poller and serve the gRPC API on `path`.
 pub async fn serve(path: impl AsRef<Path>) -> std::io::Result<()> {

@@ -27,8 +27,6 @@ use crate::{
 };
 
 const LOG_ORIGIN: &str = "host-daemon";
-const EVENT_BUFFER: usize = 1024;
-const CLIENT_BUFFER: usize = 64;
 
 type ResponseStream<T> =
     Box<dyn Stream<Item = Result<T, tonic::Status>> + Unpin + Send + Sync + 'static>;

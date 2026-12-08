@@ -6,7 +6,7 @@ use core::{
 // use libm::Float;
 
 use defmt::Debug2Format;
-use docking::reports::{self, nav::{Buttons, Rotation}};
+use docking::reports::{self, nav::{Buttons, RawRotationMeasurements, Rotation}};
 use embassy_futures::join::join;
 use embassy_stm32::{exti::ExtiInput, mode::Async};
 use embassy_time::Timer;
@@ -55,6 +55,7 @@ async fn fetch_readings<I: I2c + 'static>(
     let mut prev_angles = Vec3::ZERO;
     let mut prev_smoothed: Vec3 = Vec3::ZERO;
     let mut prev_raw = I16Vec3::ZERO;
+    let mut send_raw = false;
     const ALPHA: f32 = 0.4;
     loop {
         Timer::after_millis(100).await;
@@ -104,14 +105,24 @@ async fn fetch_readings<I: I2c + 'static>(
                 });
                 prev_angles = euler;
                 if BUTTON_DOWN.load(Relaxed) {
-                    sender.send(Buttons(0x80808080));
+                    send_raw = !send_raw;
+                }
+                if send_raw {
+                    defmt::debug!("Sending raw measurement");
+                    sender.send(RawRotationMeasurements {
+                        tle_x: b.x,
+                        tle_y: b.y,
+                        tle_z: b.z,
+                        mlx_x: 0.0,
+                        mlx_y: 0.0,
+                        mlx_z: 0.0,
+                    });
                 }
             }
             Err(e) => {
                 defmt::error!("Failed to perform measurement: {}", Debug2Format(&e));
             }
         }
-        defmt::info!("sending report");
     }
 }
 
@@ -126,6 +137,7 @@ async fn button_task(mut button: ExtiInput<'_, Async>, notifier: &AtomicBool) {
 
         while button.is_low() {
             notifier.store(true, Relaxed);
+            defmt::debug!("button pressed");
             button.wait_for_rising_edge().await;
             Timer::after(Duration::from_millis(30)).await;
         }

@@ -20,14 +20,17 @@ template <typename Int>
 constexpr auto physical_full_range = physical_limits(
     std::numeric_limits<Int>::min(), std::numeric_limits<Int>::max());
 
+// clang-format off
 constexpr auto magnetometer = collection::physical(
     logical_full_range<uint32_t>,
     usage(sensor::DATA_FIELD_MAGNETIC_FLUX_X_AXIS),
     usage(sensor::DATA_FIELD_MAGNETIC_FLUX_Y_AXIS),
-    usage(sensor::DATA_FIELD_MAGNETIC_FLUX_Z_AXIS), report_size(32),
-    report_count(3), input::absolute_variable());
+    usage(sensor::DATA_FIELD_MAGNETIC_FLUX_Z_AXIS)
+    // report_size(32),
+    // report_count(3),
+    // input::absolute_variable()
+);
 
-// clang-format off
 constexpr auto controller_report_desc = descriptor(
     usage_page<generic_desktop>(),
     usage(generic_desktop::MULTI_AXIS_CONTROLLER),
@@ -62,17 +65,19 @@ constexpr auto controller_report_desc = descriptor(
       report_count(32),
       usage_page<button>(),
       input::absolute_variable()
+    ),
+    collection::application(
+      report_id(4),
+      logical_full_range<uint32_t>,
+      magnetometer,
+      magnetometer,
+      // usage(sensor::DATA_FIELD_MAGNETIC_FLUX_X_AXIS),
+      // usage(sensor::DATA_FIELD_MAGNETIC_FLUX_Y_AXIS),
+      // usage(sensor::DATA_FIELD_MAGNETIC_FLUX_Z_AXIS),
+      report_size(32),
+      report_count(6),
+      input::absolute_variable()
     )
-    // collection::physical(
-    //   report_id(4),
-    //   logical_full_range<uint16_t>,
-    //   usage(sensor::DATA_FIELD_MAGNETIC_FLUX_X_AXIS),
-    //   usage(sensor::DATA_FIELD_MAGNETIC_FLUX_Y_AXIS),
-    //   usage(sensor::DATA_FIELD_MAGNETIC_FLUX_Z_AXIS),
-    //   report_size(16),
-    //   report_count(3),
-    //   input::absolute_variable()
-    // )
     // collection::application(
     //     usage(generic_desktop::POINTER),
     //     collection::physical(

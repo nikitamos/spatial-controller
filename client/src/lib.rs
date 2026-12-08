@@ -129,6 +129,9 @@ impl Controller {
                     DeserializedReport::Rotation(rotation) => {
                         let _ = self.rotation.send(rotation);
                     }
+                    DeserializedReport::RawRotationMeasurements(raw_rotation) => {
+                        tracing::info!(?raw_rotation);
+                    }
                     DeserializedReport::Buttons(_buttons) => todo!(),
                 },
                 Err(Error::ReportDescriptor) => tracing::error!("invalid report descriptor"),

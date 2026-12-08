@@ -5,26 +5,16 @@
 //! events it is interested in.
 
 use std::{
-    pin::Pin,
     sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use tokio::{
-    net::UnixListener,
-    sync::{
-        broadcast::{self, Receiver},
-        mpsc,
-    },
-};
+use tokio::{net::UnixListener, sync::broadcast::Receiver};
 use tokio_stream::{
     Stream, StreamExt,
-    wrappers::{
-        BroadcastStream, ReceiverStream, UnixListenerStream, errors::BroadcastStreamRecvError,
-    },
+    wrappers::{BroadcastStream, UnixListenerStream, errors::BroadcastStreamRecvError},
 };
 use tonic::{Request, Response, Status, transport::Server};
-use tracing::Instrument;
 
 use crate::{
     ControllerHandle, daemon,
@@ -103,7 +93,7 @@ impl SpatialControllerDaemon for SpatialService {
         &self,
         request: Request<LogFilter>,
     ) -> Result<Response<Self::WatchLogsStream>, Status> {
-        let min_severity = LogSeverity::try_from(request.into_inner().min_severity)
+        let _min_severity = LogSeverity::try_from(request.into_inner().min_severity)
             .map_err(|_| Status::invalid_argument("unknown log severity"))?;
 
         // let stream = event_stream(&self.state, move |event| match event {

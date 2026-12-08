@@ -1,7 +1,10 @@
 use std::{env, path::PathBuf};
 
 use anyhow::Result;
-use client::{init_tracing, mock::{DEFAULT_SOCKET_PATH, serve}};
+use client::{
+    init_tracing,
+    mock::{DEFAULT_SOCKET_PATH, serve},
+};
 
 #[tokio::main]
 async fn main() -> Result<()> {

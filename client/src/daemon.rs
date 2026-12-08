@@ -1,15 +1,12 @@
 //! Live daemon: polls the USB controller and serves the gRPC service.
 
-use std::{path::Path, process::exit, thread, time::Duration};
+use std::{path::Path, process::exit, time::Duration};
 
-use docking::reports::{
-    DeserializedReport,
-    nav::{Position, Rotation},
-};
+use docking::reports::nav::{Position, Rotation};
 
 use crate::{
     Controller,
-    grpc::contracts::{LogSeverity, RawPosition, RawRotation},
+    grpc::contracts::{RawPosition, RawRotation},
     service::{DaemonState, SpatialService},
 };
 
@@ -20,7 +17,7 @@ pub async fn serve(path: impl AsRef<Path>) -> std::io::Result<()> {
     let path = path.as_ref();
     let state = DaemonState::new();
 
-    let (ctrl, join) = match Controller::serve(Duration::from_millis(80)) {
+    let (ctrl, _join) = match Controller::serve(Duration::from_millis(80)) {
         Ok(x) => {
             tracing::info!("controller connected");
             x
@@ -30,7 +27,6 @@ pub async fn serve(path: impl AsRef<Path>) -> std::io::Result<()> {
             exit(1);
         }
     };
-
 
     crate::service::serve(path, SpatialService::new(state, ctrl)).await
 }

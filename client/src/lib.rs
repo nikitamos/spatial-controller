@@ -6,7 +6,7 @@ pub mod service;
 /// Default Unix domain socket path used by the daemon and its clients.
 pub const DEFAULT_SOCKET_PATH: &str = "\0spatial-daemon";
 
-use std::{any::Any, collections::VecDeque, pin::Pin, thread::JoinHandle, time::Duration};
+use std::{thread::JoinHandle, time::Duration};
 
 use docking::reports::{
     DeserializedReport, REPORT_BUFFER_SIZE, deserialize_report,
@@ -14,7 +14,6 @@ use docking::reports::{
 };
 use hidapi::{HidApi, HidDevice, HidError};
 use tokio::sync::broadcast;
-use tower::Service;
 use tracing::level_filters::LevelFilter;
 use tracing_subscriber::EnvFilter;
 
@@ -65,7 +64,7 @@ impl Controller {
         let mut buf = [0; REPORT_BUFFER_SIZE];
         if let Some(ref device) = self.device {
             let size = device.read(&mut buf)?;
-            deserialize_report(&buf[..size]).ok_or_else(|| Error::ReportDescriptor)
+            deserialize_report(&buf[..size]).ok_or(Error::ReportDescriptor)
         } else {
             Err(Error::NoDevice)
         }
@@ -85,11 +84,14 @@ impl Controller {
             position: controller.position.clone(),
             log: controller.log.clone(),
         };
-        
-        Ok((handle, std::thread::spawn(move || controller.serve_impl(interval)),))
+
+        Ok((
+            handle,
+            std::thread::spawn(move || controller.serve_impl(interval)),
+        ))
     }
 
-    #[tracing::instrument(name = "hid_listener", skip(self,interval))]
+    #[tracing::instrument(name = "hid_listener", skip(self, interval))]
     fn serve_impl(mut self, interval: Duration) {
         loop {
             if !self.try_open() {
@@ -105,7 +107,7 @@ impl Controller {
                     DeserializedReport::Rotation(rotation) => {
                         let _ = self.rotation.send(rotation);
                     }
-                    DeserializedReport::Buttons(buttons) => todo!(),
+                    DeserializedReport::Buttons(_buttons) => todo!(),
                 },
                 Err(Error::ReportDescriptor) => tracing::error!("invalid report descriptor"),
                 Err(Error::NoDevice | Error::HidApi(HidError::HidApiError { .. })) => {

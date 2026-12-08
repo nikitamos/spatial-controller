@@ -137,7 +137,7 @@ fn create_modules(
     let hid_module = init_module!(
         UsbHidProvider<'static, Driver, {spatial::usb::INPUT_BUFFER_SIZE}, {spatial::usb::OUTPUT_BUFFER_SIZE}> :
         UsbHidProviderBuilder::new(usb_builder)
-            .add_report_descriptor(&docking::reports::DESCRIPTOR)
+            .add_report_descriptor(&docking::DESCRIPTOR)
     );
 
     let sink = hid_module.comm();

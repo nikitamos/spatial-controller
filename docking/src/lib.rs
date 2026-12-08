@@ -1,6 +1,9 @@
 #![no_std]
 pub mod reports;
 
+mod descriptor;
+pub use descriptor::DESCRIPTOR;
+
 macro_rules! enum_from_variants {
     ($($s:ident)*) => {
         $(

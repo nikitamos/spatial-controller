@@ -77,6 +77,14 @@ compile_commands: ui-configure ## Symlinks compile_commands.json in the reposito
 	rm -f compile_commands.json
 	ln -s $(UI_BUILD_DIR)/compile_commands.json compile_commands.json
 
+hid-descriptor: ## Rebuild HID descriptor for the device
+	set -e
+	git submodule update
+	mkdir -p hid/build
+	$(CMAKE) -S hid -B hid/build
+	$(CMAKE) --build hid/build
+	./hid/build/hid-writer > docking/src/descriptor.rs
+
 help: ## Show this help message
 	@grep -hE '^[a-zA-Z0-9_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
 		awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-18s\033[0m %s\n", $$1, $$2}'

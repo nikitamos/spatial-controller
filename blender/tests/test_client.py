@@ -4,13 +4,8 @@ from __future__ import annotations
 
 import itertools
 
-from spatial_blender import SpatialClient, socket_target
+from spatial_blender import SpatialClient
 from spatial_blender.proto import daemon_pb2
-
-
-def test_socket_target_is_unix_uri() -> None:
-    assert socket_target("/tmp/example.sock") == "unix:///tmp/example.sock"
-    assert socket_target("unix:///tmp/example.sock") == "unix:///tmp/example.sock"
 
 
 def test_last_log(mock_socket: str) -> None:

@@ -11,24 +11,19 @@ from google.protobuf import empty_pb2
 
 from .proto import daemon_pb2, daemon_pb2_grpc
 
-DEFAULT_SOCKET_PATH = "/tmp/spatial-daemon.sock"
+DEFAULT_SOCKET_PATH = "spatial-daemon"
 
 #: Environment variable consulted when no explicit socket path is provided.
 SOCKET_ENV_VAR = "SPATIAL_DAEMON_SOCKET"
 
 
-def default_socket_path() -> str:
-    return os.environ.get(SOCKET_ENV_VAR, DEFAULT_SOCKET_PATH)
-
-
 def socket_target(socket_path: str) -> str:
     """Convert a filesystem socket path into a gRPC target string."""
-
-    if socket_path.startswith(("unix:", "unix-abstract:")):
+    
+    if socket_path.startswith(("unix:", "unix-abstract:", "http:")):
         return socket_path
 
-    path = os.path.abspath(socket_path)
-    return f"unix://{path}"
+    return f"unix-abstract:{socket_path}"
 
 
 class SpatialClient:
@@ -42,12 +37,10 @@ class SpatialClient:
     ) -> None:
         self._owns_channel = channel is None
         if channel is None:
-            # gRPC derives the HTTP/2 ``:authority`` from the target. For a
-            # Unix socket the target is a filesystem path, which is not a valid
-            # authority and makes the server reject the stream with
-            # PROTOCOL_ERROR. Set an explicit, valid authority instead.
+            socket = socket_target(socket_path or DEFAULT_SOCKET_PATH)
+            print(socket)
             channel = grpc.insecure_channel(
-                socket_target(socket_path or default_socket_path()),
+                socket,
                 options=(("grpc.default_authority", "localhost"),),
             )
         self._channel = channel

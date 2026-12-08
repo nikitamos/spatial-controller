@@ -31,10 +31,10 @@ int main(int argc, char *argv[])
 
     QCommandLineOption socketOption(
         {QStringLiteral("s"), QStringLiteral("socket")},
-        QStringLiteral("Unix domain socket path of the daemon."),
+        QStringLiteral("Name of the abstract socket to communicate."),
         QStringLiteral("path"),
         qEnvironmentVariable("SPATIAL_DAEMON_SOCKET",
-                             QStringLiteral("unix-abstract://spatial-daemon")));
+                             QStringLiteral("spatial-daemon")));
     QCommandLineOption countOption(
         {QStringLiteral("n"), QStringLiteral("count")},
         QStringLiteral("Number of messages to print from each stream."),

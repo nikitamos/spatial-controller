@@ -7,7 +7,7 @@ import sys
 from collections.abc import Iterable, Iterator
 from typing import Any
 
-from .client import DEFAULT_SOCKET_PATH, SOCKET_ENV_VAR, SpatialClient, default_socket_path
+from .client import DEFAULT_SOCKET_PATH, SOCKET_ENV_VAR, SpatialClient
 from .proto import daemon_pb2
 
 SEVERITY_NAMES = {
@@ -63,7 +63,7 @@ def _build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
 
-    with SpatialClient(args.socket or default_socket_path()) as client:
+    with SpatialClient(args.socket or DEFAULT_SOCKET_PATH) as client:
         client.wait_ready()
 
         if args.command == "last-log":

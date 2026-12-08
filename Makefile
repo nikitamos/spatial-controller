@@ -8,7 +8,6 @@ DEVICE_CARGO_ARGS=\
 	--target thumbv7em-none-eabihf \
 	--config device/.cargo/config.toml \
 	$(DEVICE_FEATURE_ARGS)
-CMAKE_EXPORT_COMPILE_COMMANDS=ON
 
 device-build: ## Build device firmware
 	CC=$(DEVICE_CC) CFLAGS="$(DEVICE_CFLAGS)" cargo build $(DEVICE_CARGO_ARGS)
@@ -59,10 +58,14 @@ python-test: python-protos ## Run Python tests
 
 ui-configure: ## Configure CMake build of the UI
 	$(CMAKE) -S ui -B $(UI_BUILD_DIR) -G Ninja \
-		-DCMAKE_BUILD_TYPE=$(UI_BUILD_TYPE)
+		-DCMAKE_BUILD_TYPE=$(UI_BUILD_TYPE) \
+		-DCMAKE_EXPORT_COMPILE_COMMANDS=ON
 
 ui-build: ui-configure ## Build UI (using CMake)
 	$(CMAKE) --build $(UI_BUILD_DIR)
+
+ui-run: ui-build
+	sh -c $(UI_BUILD_DIR)/spatial-ui
 
 ui-test: ui-build ## Run UI tests
 	$(CTEST) --test-dir $(UI_BUILD_DIR) --output-on-failure

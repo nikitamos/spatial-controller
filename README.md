@@ -11,6 +11,8 @@ in 3D modeling software, such as Blender.
 ## Status: Work-in-progress
 
 ## Prerequisites
+Currently the project works only on Unix.
+
 ### Device firmware
 1. Rust & Cargo 1.98+
 2. C compiler supporting the `thumbv7em-none-eabihf` target.

@@ -39,8 +39,8 @@ QUrl SpatialClient::urlForSocket(const QString &path)
     }
 
     QUrl url;
-    url.setScheme(QStringLiteral("unix"));
-    url.setPath(QFileInfo(path).absoluteFilePath());
+    url.setScheme(QStringLiteral("unix-abstract"));
+    url.setHost(path);
     return url;
 }
 

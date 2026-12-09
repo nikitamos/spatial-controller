@@ -137,6 +137,7 @@ impl Controller {
                         let _ = self.rotation.send(rotation);
                     }
                     DeserializedReport::RawRotationMeasurements(raw_rotation) => {
+                        tracing::trace!(?raw_rotation);
                         let _ = self.rot_mes.send(raw_rotation);
                     }
                     DeserializedReport::Buttons(_buttons) => todo!(),

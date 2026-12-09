@@ -23,6 +23,14 @@ use crate::{Module, ModuleBuilder, StaticStorage, usb::UsbHidSink};
 /// MLX90393 driver as wired on the device: blocking I2C on `I2C2`, no DRDY pin.
 pub type MlxSensor<I> = mlx90393::MLX90393<I, Delay, Input<'static>>;
 
+/// Hard-iron offset of the TLE493D, in millitesla, in the sensor's own frame.
+///
+/// Measured with the ball removed and the device still; everything the sensor
+/// sees then — its own offset, PCB/soft-iron bias and Earth's field — is
+/// constant because the sensor is fixed to the lab frame, so subtracting this
+/// vector removes it from the field used for orientation and reporting.
+pub const TLE_HARD_IRON_OFFSET_MT: Vec3 = Vec3::new(0.000000, 0.027829, -0.037819);
+
 /// Hard-iron offset of the MLX90393, in millitesla, in the sensor's own frame.
 ///
 /// Measured by holding the button while resetting the device with the ball
@@ -30,7 +38,7 @@ pub type MlxSensor<I> = mlx90393::MLX90393<I, Delay, Input<'static>>;
 /// here. Everything the sensor sees with the ball absent — its own offset,
 /// PCB/soft-iron bias and Earth's field, all constant because the sensor is
 /// fixed to the lab frame — is removed by subtracting this vector.
-pub const MLX_HARD_IRON_OFFSET_MT: Vec3 = Vec3::new(0.0, 0.0, 0.0);
+pub const MLX_HARD_IRON_OFFSET_MT: Vec3 = Vec3::new(-0.146334, -0.067464, 0.647432);
 
 pub struct OrientationModule<I: I2c + 'static, M: I2c + 'static> {
     sink: &'static UsbHidSink,
@@ -71,7 +79,7 @@ async fn fetch_readings<I: I2c + 'static, M: I2c + 'static>(
     let mut prev_angles = Vec3::ZERO;
     let mut prev_smoothed: Vec3 = Vec3::ZERO;
     let mut prev_raw = I16Vec3::ZERO;
-    let mut send_raw = false;
+    let mut send_raw = true;
     const ALPHA: f32 = 0.4;
     loop {
         Timer::after_millis(100).await;
@@ -100,7 +108,20 @@ async fn fetch_readings<I: I2c + 'static, M: I2c + 'static>(
                     // }
                     // prev_raw = f;
                 }
-                let b = glam::Vec3::from(field);
+
+                let b = glam::Vec3::from(field) - TLE_HARD_IRON_OFFSET_MT;
+                if send_raw {
+                    defmt::debug!("Sending raw measurement");
+                    let mlx = mlx_field.unwrap_or(Vec3::ZERO);
+                    sender.send(RawRotationMeasurements {
+                        tle_x: b.x,
+                        tle_y: b.y,
+                        tle_z: b.z,
+                        mlx_x: mlx.x,
+                        mlx_y: mlx.y,
+                        mlx_z: mlx.z,
+                    });
+                }
                 if b.is_nan() {
                     continue;
                 }
@@ -136,19 +157,7 @@ async fn fetch_readings<I: I2c + 'static, M: I2c + 'static>(
                 prev_angles = euler;
                 if BUTTON_DOWN.load(Relaxed) {
                     send_raw = !send_raw;
-                }
-                if send_raw {
-                    defmt::debug!("Sending raw measurement");
-                    let mlx = mlx_field.unwrap_or(Vec3::ZERO);
-                    sender.send(RawRotationMeasurements {
-                        tle_x: b.x,
-                        tle_y: b.y,
-                        tle_z: b.z,
-                        mlx_x: mlx.x,
-                        mlx_y: mlx.y,
-                        mlx_z: mlx.z,
-                    });
-                }
+                } 
             }
             Err(e) => {
                 defmt::error!("Failed to perform measurement: {}", Debug2Format(&e));

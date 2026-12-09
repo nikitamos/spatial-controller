@@ -50,6 +50,11 @@ class SpatialControllerDaemonStub:
                 request_serializer=google_dot_protobuf_dot_empty__pb2.Empty.SerializeToString,
                 response_deserializer=daemon__pb2.RawRotation.FromString,
                 _registered_method=True)
+        self.RotationMagneticField = channel.unary_stream(
+                '/some.spatial.daemon.SpatialControllerDaemon/RotationMagneticField',
+                request_serializer=google_dot_protobuf_dot_empty__pb2.Empty.SerializeToString,
+                response_deserializer=daemon__pb2.RotationMeasurement.FromString,
+                _registered_method=True)
         self.RawPositions = channel.unary_stream(
                 '/some.spatial.daemon.SpatialControllerDaemon/RawPositions',
                 request_serializer=google_dot_protobuf_dot_empty__pb2.Empty.SerializeToString,
@@ -78,6 +83,12 @@ class SpatialControllerDaemonServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def RotationMagneticField(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
     def RawPositions(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
@@ -101,6 +112,11 @@ def add_SpatialControllerDaemonServicer_to_server(servicer, server):
                     servicer.RawRotations,
                     request_deserializer=google_dot_protobuf_dot_empty__pb2.Empty.FromString,
                     response_serializer=daemon__pb2.RawRotation.SerializeToString,
+            ),
+            'RotationMagneticField': grpc.unary_stream_rpc_method_handler(
+                    servicer.RotationMagneticField,
+                    request_deserializer=google_dot_protobuf_dot_empty__pb2.Empty.FromString,
+                    response_serializer=daemon__pb2.RotationMeasurement.SerializeToString,
             ),
             'RawPositions': grpc.unary_stream_rpc_method_handler(
                     servicer.RawPositions,
@@ -189,6 +205,33 @@ class SpatialControllerDaemon:
             '/some.spatial.daemon.SpatialControllerDaemon/RawRotations',
             google_dot_protobuf_dot_empty__pb2.Empty.SerializeToString,
             daemon__pb2.RawRotation.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def RotationMagneticField(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_stream(
+            request,
+            target,
+            '/some.spatial.daemon.SpatialControllerDaemon/RotationMagneticField',
+            google_dot_protobuf_dot_empty__pb2.Empty.SerializeToString,
+            daemon__pb2.RotationMeasurement.FromString,
             options,
             channel_credentials,
             insecure,

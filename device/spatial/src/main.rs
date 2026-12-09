@@ -5,6 +5,7 @@ use defmt::*;
 use embassy_executor::Spawner;
 use embassy_futures::join::{join, join3};
 use embassy_stm32::exti::{ExtiInput, self};
+use embassy_stm32::gpio::Input;
 use embassy_stm32::i2c::I2c;
 use embassy_stm32::mode::Async;
 use embassy_stm32::time::Hertz;
@@ -82,6 +83,28 @@ async fn main(spawner: Spawner) {
         sensor
     };
 
+    // ===== MLX90393 on I2C2 (PB10 = SCL, PB9 = SDA) =====
+    let mut mlx = {
+        let mut cfg = i2c::Config::default();
+        cfg.frequency = Hertz::khz(100);
+        cfg.scl_pullup = false;
+        cfg.sda_pullup = false;
+
+        let mut mlx = mlx90393::MLX90393::new(
+            I2c::new_blocking(p.I2C2, p.PB10, p.PB9, cfg),
+            mlx90393::constants::DeviceAddress::A1_1_A0_0,
+            Delay,
+            true,
+            true,
+            true,
+            true,
+            None::<Input<'static>>,
+        );
+        mlx.init_device().unwrap();
+        mlx.set_resolution(3, 3, 3).unwrap();
+        mlx
+    };
+
     // ===== USB setup =====
 
     let driver = {
@@ -120,7 +143,18 @@ async fn main(spawner: Spawner) {
     };
 
     let button = ExtiInput::new(p.PA0, p.EXTI0, embassy_stm32::gpio::Pull::Up, Irqs);
-    let modules = create_modules(&mut usb_builder, tle, button);
+
+    // Hold the button while the device boots to (re)measure the MLX90393
+    // hard-iron offset. Do this with the ball removed and the device still:
+    // whatever the sensor reads then is a constant bias made of its own offset,
+    // PCB bias and Earth's field, all fixed in the lab frame.
+    let mlx_offset = if button.is_low() {
+        calibrate_mlx(&mut mlx).await
+    } else {
+        spatial::orientation::MLX_HARD_IRON_OFFSET_MT
+    };
+
+    let modules = create_modules(&mut usb_builder, tle, mlx, mlx_offset, button);
 
     let mut dev = usb_builder.build();
     debug!("buffer usage: {}", dev.buffer_usage());
@@ -132,7 +166,9 @@ async fn main(spawner: Spawner) {
 fn create_modules(
     usb_builder: &mut Builder<'static, Driver>,
     tle: Tlx493d<'static, EmbassyI2c>,
-    btn: ExtiInput<'static, Async>
+    mlx: spatial::orientation::MlxSensor<EmbassyI2c>,
+    mlx_offset: glam::Vec3,
+    btn: ExtiInput<'static, Async>,
 ) -> impl ModuleCollection + use<> {
     let hid_module = init_module!(
         UsbHidProvider<'static, Driver, {spatial::usb::INPUT_BUFFER_SIZE}, {spatial::usb::OUTPUT_BUFFER_SIZE}> :
@@ -144,9 +180,63 @@ fn create_modules(
 
     init_module!(
         hid_module,;
-        OrientationModule<EmbassyI2c> : OrientationModuleConfig::new(sink, tle, btn),
+        OrientationModule<EmbassyI2c, EmbassyI2c> : OrientationModuleConfig::new(sink, tle, mlx, mlx_offset, btn),
         StatusModule<'static, Driver> : StatusModuleBuilder::new(usb_builder, sink),
     )
+}
+
+/// Average the MLX90393 output with no field source nearby.
+///
+/// Returns the hard-iron offset in millitesla and logs it in a form that can be
+/// pasted into [`spatial::orientation::MLX_HARD_IRON_OFFSET_MT`].
+async fn calibrate_mlx(
+    mlx: &mut spatial::orientation::MlxSensor<EmbassyI2c>,
+) -> glam::Vec3 {
+    use glam::Vec3;
+
+    const SAMPLES: usize = 200;
+
+    defmt::info!("MLX hard-iron calibration: remove the ball, keep the device still");
+    Timer::after_millis(500).await;
+
+    let mut sum = Vec3::ZERO;
+    let mut n: u32 = 0;
+    for _ in 0..SAMPLES {
+        match mlx.read_data_by_txyz_params(true, true, true, true) {
+            Ok(data) => {
+                sum += Vec3::new(data.x, data.y, data.z) * 1e-3;
+                n += 1;
+            }
+            Err(e) => defmt::error!(
+                "MLX90393 read failed during calibration: {}",
+                Debug2Format(&e)
+            ),
+        }
+    }
+
+    if n == 0 {
+        defmt::error!("MLX calibration failed, keeping the stored offset");
+        return spatial::orientation::MLX_HARD_IRON_OFFSET_MT;
+    }
+
+    let offset = sum / n as f32;
+    let offset_ut = offset * 1e3;
+    defmt::info!(
+        "MLX hard-iron offset: {} {} {} mT  ({} {} {} uT)",
+        offset.x,
+        offset.y,
+        offset.z,
+        offset_ut.x,
+        offset_ut.y,
+        offset_ut.z
+    );
+    defmt::info!(
+        "paste into orientation::MLX_HARD_IRON_OFFSET_MT: Vec3::new({}, {}, {})",
+        offset.x,
+        offset.y,
+        offset.z
+    );
+    offset
 }
 
 fn make_usb_config() -> embassy_usb::Config<'static> {

@@ -46,6 +46,7 @@ embassy-usb = { version = "0.6.0", features = [
 ] }
 embassy-futures = "0.1.2"
 tle493d = { version = "0.1.0", path = "../tle493d", features = ["default", "defmt"]}
+mlx90393 = { version = "0.1.2", features = ["sync"] }
 embassy-sync = "0.8.0"
 zerocopy.workspace=true
 usbd-hid.workspace=true

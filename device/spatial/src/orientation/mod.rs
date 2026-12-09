@@ -8,8 +8,8 @@ use core::{
 use defmt::Debug2Format;
 use docking::reports::{self, nav::{Buttons, RawRotationMeasurements, Rotation}};
 use embassy_futures::join::join;
-use embassy_stm32::{exti::ExtiInput, mode::Async};
-use embassy_time::Timer;
+use embassy_stm32::{exti::ExtiInput, gpio::Input, mode::Async};
+use embassy_time::{Delay, Timer};
 use embedded_hal::i2c::I2c;
 use glam::{I16Vec3, IVec3, Vec3};
 use tle493d::{
@@ -20,10 +20,24 @@ use tle493d::{
 
 use crate::{Module, ModuleBuilder, StaticStorage, usb::UsbHidSink};
 
-pub struct OrientationModule<I: I2c + 'static> {
+/// MLX90393 driver as wired on the device: blocking I2C on `I2C2`, no DRDY pin.
+pub type MlxSensor<I> = mlx90393::MLX90393<I, Delay, Input<'static>>;
+
+/// Hard-iron offset of the MLX90393, in millitesla, in the sensor's own frame.
+///
+/// Measured by holding the button while resetting the device with the ball
+/// removed; the calibration result is logged as a line that can be pasted
+/// here. Everything the sensor sees with the ball absent — its own offset,
+/// PCB/soft-iron bias and Earth's field, all constant because the sensor is
+/// fixed to the lab frame — is removed by subtracting this vector.
+pub const MLX_HARD_IRON_OFFSET_MT: Vec3 = Vec3::new(0.0, 0.0, 0.0);
+
+pub struct OrientationModule<I: I2c + 'static, M: I2c + 'static> {
     sink: &'static UsbHidSink,
     tle: Tlx493d<'static, I>,
-    button: ExtiInput<'static, Async>
+    mlx: MlxSensor<M>,
+    mlx_offset: Vec3,
+    button: ExtiInput<'static, Async>,
 }
 
 type Sensor = tle493d::types::W2B6;
@@ -48,9 +62,11 @@ impl defmt::Format for VecFmt {
 }
 
 // #[embassy_executor::task]
-async fn fetch_readings<I: I2c + 'static>(
+async fn fetch_readings<I: I2c + 'static, M: I2c + 'static>(
     sender: &'static UsbHidSink,
     mut sensor: Tlx493d<'static, I>,
+    mut mlx: MlxSensor<M>,
+    mlx_offset: Vec3,
 ) {
     let mut prev_angles = Vec3::ZERO;
     let mut prev_smoothed: Vec3 = Vec3::ZERO;
@@ -59,6 +75,20 @@ async fn fetch_readings<I: I2c + 'static>(
     const ALPHA: f32 = 0.4;
     loop {
         Timer::after_millis(100).await;
+
+        // Second sensor: MLX90393 on I2C2. Same role as the TLE493D, but on a
+        // different bus and with the hard-iron offset removed.
+        let mlx_field = match mlx.read_data_by_txyz_params(true, true, true, true) {
+            Ok(data) => {
+                let b = Vec3::new(data.x, data.y, data.z) * 1e-3 - mlx_offset;
+                defmt::debug!("mlx={} t={}", VecFmt(b), data.t);
+                Some(b)
+            }
+            Err(e) => {
+                defmt::error!("MLX90393 measurement failed: {}", Debug2Format(&e));
+                None
+            }
+        };
 
         match sensor.get_magnetic_field_and_temperature() {
             Ok((field, t)) => {
@@ -109,13 +139,14 @@ async fn fetch_readings<I: I2c + 'static>(
                 }
                 if send_raw {
                     defmt::debug!("Sending raw measurement");
+                    let mlx = mlx_field.unwrap_or(Vec3::ZERO);
                     sender.send(RawRotationMeasurements {
                         tle_x: b.x,
                         tle_y: b.y,
                         tle_z: b.z,
-                        mlx_x: 0.0,
-                        mlx_y: 0.0,
-                        mlx_z: 0.0,
+                        mlx_x: mlx.x,
+                        mlx_y: mlx.y,
+                        mlx_z: mlx.z,
                     });
                 }
             }
@@ -144,63 +175,64 @@ async fn button_task(mut button: ExtiInput<'_, Async>, notifier: &AtomicBool) {
     }
 }
 
-pub struct OrientationModuleConfig<I: I2c + 'static> {
+pub struct OrientationModuleConfig<I: I2c + 'static, M: I2c + 'static> {
     sink: &'static UsbHidSink,
     tle: Tlx493d<'static, I>,
+    mlx: MlxSensor<M>,
+    mlx_offset: Vec3,
     button: ExtiInput<'static, Async>,
 }
 
-impl<'m, I: I2c + 'static> ModuleBuilder for OrientationModuleConfig<I> {
-    type Target = OrientationModule<I>;
-    fn build(self, storage: &'static mut <Self::Target as Module>::Storage) -> Self::Target {
-        // let i2c = storage.i2c.insert(self.i2c);
+impl<'m, I: I2c + 'static, M: I2c + 'static> ModuleBuilder for OrientationModuleConfig<I, M> {
+    type Target = OrientationModule<I, M>;
+    fn build(self, _storage: &'static mut <Self::Target as Module>::Storage) -> Self::Target {
         Self::Target {
             sink: self.sink,
-            tle: self.tle, //Tlx493d::new(Sensor::A0, &mut storage.regmap, i2c, &storage.vtbl).unwrap(),
-            button: self.button
+            tle: self.tle,
+            mlx: self.mlx,
+            mlx_offset: self.mlx_offset,
+            button: self.button,
         }
     }
 }
 
-impl<I: I2c> OrientationModuleConfig<I> {
+impl<I: I2c, M: I2c> OrientationModuleConfig<I, M> {
     pub fn new(
         sink: &'static UsbHidSink,
         tle: Tlx493d<'static, I>,
+        mlx: MlxSensor<M>,
+        mlx_offset: Vec3,
         button: ExtiInput<'static, Async>,
     ) -> Self {
-        Self { sink, tle, button }
+        Self {
+            sink,
+            tle,
+            mlx,
+            mlx_offset,
+            button,
+        }
     }
 }
 
-pub struct OrientationModuleStaticStorage<I: I2c> {
-    _p: PhantomData<I>, // vtbl: I2cInterfaceVTable<I>,
-                        // regmap: <Sensor as SensorType>::RegMap,
-                        // i2c: Option<I2cInterface<I>>,
+pub struct OrientationModuleStaticStorage<I: I2c, M: I2c> {
+    _p: PhantomData<(I, M)>,
 }
 
-impl<I: I2c> StaticStorage for OrientationModuleStaticStorage<I> {
-    const DEFAULT: Self = Self {
-        _p: PhantomData, // vtbl: I2cInterfaceVTable::new(),
-                         // regmap: [0; <Sensor as SensorType>::REG_MAP_SIZE],
-                         // i2c: None,
-    };
+impl<I: I2c, M: I2c> StaticStorage for OrientationModuleStaticStorage<I, M> {
+    const DEFAULT: Self = Self { _p: PhantomData };
 }
 
-impl<I: I2c + 'static> Module for OrientationModule<I> {
+impl<I: I2c + 'static, M: I2c + 'static> Module for OrientationModule<I, M> {
     async fn run_on(self, _spawner: &embassy_executor::Spawner) {
         let comm = self.sink;
-        join(fetch_readings(comm, self.tle), button_task(self.button, &BUTTON_DOWN)).await;
-        // match fetch_readings(comm, self.tle) {
-        //     Ok(token) => spawner.spawn(token),
-        //     Err(e) => match e {
-        //         embassy_executor::SpawnError::Busy => {
-        //             panic!("attempted to run module multiple times")
-        //         }
-        //     },
-        // }
+        join(
+            fetch_readings(comm, self.tle, self.mlx, self.mlx_offset),
+            button_task(self.button, &BUTTON_DOWN),
+        )
+        .await;
     }
 
-    type Storage = OrientationModuleStaticStorage<I>;
+    type Storage = OrientationModuleStaticStorage<I, M>;
 }
 
 static BUTTON_DOWN: AtomicBool = AtomicBool::new(false);

@@ -84,6 +84,9 @@ simulator ──────┘
 
 ## Build and run
 
+A step-by-step installation and troubleshooting guide in Russian is available
+in [INSTALL.md](INSTALL.md).
+
 The base UI needs only Qt 6 Core/Gui/Widgets. CMake ≥ 3.21 and Ninja are
 enough (the branch lowered the original 4.0 requirement).
 

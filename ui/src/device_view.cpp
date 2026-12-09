@@ -268,7 +268,7 @@ void DeviceView::drawScene(QPainter &painter, const QRectF &panel)
         painter.setFont(pixelFont(font(), 12));
         painter.setPen(kMuted);
         painter.drawText(panel.adjusted(0, 24, 0, 24), Qt::AlignCenter,
-                         QStringLiteral("Press Connect or switch to Demo mode"));
+                         QStringLiteral("Press Connect to start the selected source"));
     }
 }
 

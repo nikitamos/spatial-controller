@@ -19,6 +19,25 @@ if(TARGET Qt6::Test)
 
     add_test(NAME simulated_source COMMAND tst_simulated_source)
     set_tests_properties(simulated_source PROPERTIES TIMEOUT 30)
+
+    # The report parser is platform-independent and does not need hardware.
+    qt_add_executable(tst_hid_report
+        tst_hid_report.cpp
+        ../src/hid_report.cpp
+        ../src/hid_report.h
+    )
+
+    target_include_directories(tst_hid_report PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/../src"
+    )
+
+    target_link_libraries(tst_hid_report PRIVATE
+        Qt6::Core
+        Qt6::Test
+    )
+
+    add_test(NAME hid_report COMMAND tst_hid_report)
+    set_tests_properties(hid_report PROPERTIES TIMEOUT 30)
 endif()
 
 if(SPATIAL_HAS_GRPC AND TARGET Qt6::Test)

@@ -37,7 +37,7 @@ UI_BUILD_TYPE ?= Debug
 # Abstract Unix socket name shared by the daemon, mock daemon, and UI.
 DAEMON_SOCKET ?= spatial-daemon
 
-.PHONY: daemon daemon-run mock-daemon host-test python-protos python-test ui-configure ui-build ui-run ui-test test compile_commands
+.PHONY: daemon daemon-run mock-daemon host-test python-protos python-test ui-configure ui-build ui-run ui-hid ui-test test compile_commands
 
 daemon: ## Build the daemon
 	$(CARGO) build -p client
@@ -67,6 +67,9 @@ ui-build: ui-configure ## Build UI (using CMake)
 
 ui-run: ui-build ## Run the UI against the shared daemon socket
 	$(UI_BUILD_DIR)/spatial-ui --socket $(DAEMON_SOCKET)
+
+ui-hid: ui-build ## Run the UI with direct USB HID access
+	$(UI_BUILD_DIR)/spatial-ui --hid
 
 ui-test: ui-build ## Run UI tests
 	$(CTEST) --test-dir $(UI_BUILD_DIR) --output-on-failure

@@ -1,8 +1,9 @@
 # Spatial visualizer (Qt 6 prototype)
 
-Prototype control panel for the Spatial 6-DoF controller. It consumes the
-daemon telemetry (`RawPositions`, `RawRotations`, `WatchLogs`) and renders the
-device state in a single window.
+Prototype control panel for the Spatial 6-DoF controller. It consumes daemon
+telemetry (`RawPositions`, `RawRotations`, `WatchLogs`), reads the device
+directly over USB HID, or falls back to a simulator, and renders the device
+state in a single window.
 
 ![Visualizer prototype](docs/visualizer.png)
 
@@ -12,17 +13,19 @@ device state in a single window.
   central Z sensor, the moving magnet puck, its height above the plate, a
   fading motion trail, and the orientation triad reported by the orientation
   module.
-- **Connection** — transport, abstract socket name, state pill and a short
-  diagnostic line. The client reconnects automatically after a daemon restart.
+- **Connection** — transport and endpoint (abstract socket, `/dev/hidrawN`, or
+  `in-process`), state pill and a short diagnostic line. The client reconnects
+  automatically after a daemon restart or a USB disconnect.
 - **Position** — normalized X/Y/Z values with centre-origin bars. Full scale
   corresponds to the firmware's `i16` range (32767 counts).
 - **Orientation** — raw `RX/RY/RZ` values converted to an approximate
   ±180° scale. The exact convention belongs to the orientation module; the UI
   only needs relative changes.
-- **Telemetry** — report rate, sample count, time since the last report and
-  session uptime.
-- **Daemon log** — `WatchLogs` stream with severity colours and a level filter
-  (hidden by default, toggled with the **Logs** button).
+- **Telemetry** — button bitfield (direct HID only), report rate, sample count,
+  time since the last report and session uptime.
+- **Log dock** — `WatchLogs` stream when connected to the daemon, or transport
+  events and button changes in direct HID mode, with severity colours and a
+  level filter (hidden by default, toggled with the **Logs** button).
 
 Motion is smoothed at 60 Hz in the view, so the low daemon report rate
 (currently ~12 Hz) does not make the puck jump.
@@ -55,9 +58,9 @@ replaced. The telemetry layer and the side panel stay unchanged.
 ## Architecture
 
 ```
-daemon (gRPC) ─┐
-               ├─> TelemetrySource ──> MainWindow ──> DeviceView / Sparkline / cards / log
-simulator ─────┘
+daemon (gRPC) ──┐
+USB HID ────────┼─> TelemetrySource ──> MainWindow ──> DeviceView / Sparkline / cards / log
+simulator ──────┘
 ```
 
 - `telemetry.h` — `PositionSample`, `RotationSample`, `LogLine` and the
@@ -66,6 +69,12 @@ simulator ─────┘
 - `grpc_source.{h,cpp}` — wraps `SpatialClient`; subscribes to the three
   streams and reconnects on failure. Compiled only when Qt Grpc/Protobuf are
   available.
+- `hid_source.{h,cpp}` — direct USB HID transport over Linux `hidraw`; matches
+  VID/PID and the Multi-Axis Controller usage, reads reports with
+  `QSocketNotifier`, coalesces 1 kHz samples to ~60 Hz and re-scans after a
+  disconnect.
+- `hid_report.{h,cpp}` — platform-independent parser for report IDs 1–3, unit
+  tested without hardware.
 - `simulated_source.{h,cpp}` — deterministic Lissajous motion and a scripted
   log stream for hardware-free work.
 - `device_view.{h,cpp}` — the isometric scene.
@@ -81,13 +90,15 @@ enough (the branch lowered the original 4.0 requirement).
 ```sh
 cmake -S ui -B ui/build -G Ninja -DCMAKE_BUILD_TYPE=Debug
 cmake --build ui/build
-./ui/build/spatial-ui --demo
+./ui/build/spatial-ui --hid        # direct USB HID
+./ui/build/spatial-ui --demo       # simulator
 ```
 
 Or via the repository `Makefile`:
 
 ```sh
 make ui-build
+make ui-hid                # direct USB HID, no daemon
 make mock-daemon           # in another terminal
 make ui-run                # connects to DAEMON_SOCKET (default spatial-daemon)
 ```
@@ -95,22 +106,69 @@ make ui-run                # connects to DAEMON_SOCKET (default spatial-daemon)
 Useful options:
 
 ```sh
+spatial-ui --socket my-daemon
 spatial-ui --socket my-daemon --demo
-spatial-ui --demo --screenshot shot.png   # save a window capture and exit
+spatial-ui --hid --screenshot shot.png    # save a window capture and exit
 ```
 
-`SPATIAL_DAEMON_SOCKET` is honoured when `--socket` is omitted.
+`SPATIAL_DAEMON_SOCKET` is honoured when `--socket` is omitted. The toolbar
+source selector can switch between **Daemon (gRPC)**, **USB HID (direct)** and
+**Demo (simulator)**; the socket field is only used in daemon mode. On Linux
+builds without the Qt Grpc modules, **USB HID (direct)** is preselected so that
+**Connect** immediately looks for the device.
+
+### Direct USB HID mode
+
+`--hid` or the **USB HID (direct)** source reads the controller without the
+daemon and without Qt Grpc/Protobuf. It enumerates `/dev/hidraw*`, keeps only
+the interface whose HID descriptor starts with the Generic Desktop /
+Multi-Axis Controller usage, and parses the firmware reports from
+`docking::reports`:
+
+| Report ID | Payload | UI use |
+| --- | --- | --- |
+| 1 | `i16 x, y, z` (little-endian) | position |
+| 2 | `i16 rx, ry, rz` (little-endian) | orientation |
+| 3 | `u32` button bitfield | **Buttons** field |
+
+The device reports at ~1 kHz; the source coalesces to ~60 Hz before updating
+the widgets. It re-scans every second, so plugging the device in after start
+works, and it reports a missing device instead of failing silently. Firmware
+logs are not available in this mode — the log dock only shows transport events
+and button changes.
+
+#### Permissions
+
+`/dev/hidraw*` is usually root-only. Install the provided udev rule once:
+
+```sh
+sudo cp ui/udev/60-spatial-controller.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules
+sudo udevadm trigger
+# unplug and replug the controller
+```
+
+The rule matches VID `0xC0DE` / PID `0xCAFE` and grants the active desktop
+session access (`TAG+="uaccess"`) or the `plugdev` group. If the app still
+reports *No permission for /dev/hidraw\**, check `ls -l /dev/hidraw*` and your
+group membership (`sudo usermod -aG plugdev "$USER"`, then log in again).
+
+Run the parser tests without hardware:
+
+```sh
+ctest --test-dir ui/build -R hid_report --output-on-failure
+```
 
 ### Enabling the live daemon transport
 
 `grpc_source.cpp` is compiled only when CMake finds all of
 `Qt6::Grpc`, `Qt6::Protobuf`, `Qt6::ProtobufWellKnownTypes` and
 `Qt6::Network`. Ubuntu 24.04 ships Qt 6.4.2 **without** the Grpc/Protobuf
-modules, so on that machine the app automatically falls back to Demo mode and
-shows an explanation when **Connect** is pressed. Use a Qt installation that
-includes the Grpc and Protobuf modules (for example the Qt online installer)
-and reconfigure; CMake prints
-`building the visualizer in simulator-only mode` when they are missing.
+modules, so on that machine the app selects USB HID by default and shows an
+explanation if **Daemon** is chosen. Use a Qt installation that includes the
+Grpc and Protobuf modules (for example the Qt online installer) and configure;
+CMake prints `building the visualizer without the gRPC daemon transport` when
+they are missing. Direct HID and Demo modes are always available.
 
 ## Next step: sensor diagnostics in the UI
 
@@ -159,8 +217,11 @@ card would show the system state instead of the placeholder note.
 - The report (`termpapers/02_platform.typ`, `03_justification.typ`) describes a
   Qt app that reads HID reports through `hidapi`. The `host-integration` branch
   deliberately inserts the Rust daemon and gRPC in between. This prototype
-  follows the branch architecture (daemon → gRPC → Qt). A direct HID source
-  could be added later as another `TelemetrySource` without touching the UI.
+  follows the branch architecture (daemon → gRPC → Qt) and additionally offers
+  a direct `hidraw` source for machines without the Qt Grpc modules.
+- The daemon contract does not expose the button bitfield or sensor health yet,
+  so those values only appear in direct HID mode (buttons) or remain
+  placeholders (health).
 - Calibration commands (feature reports) are not part of `daemon.proto` yet,
   so the UI does not offer calibration controls.
 - The log dock is hidden by default to keep the control panel compact; the

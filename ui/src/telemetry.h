@@ -39,9 +39,10 @@ Q_DECLARE_METATYPE(LogLine)
 
 /// Abstract source of device telemetry.
 ///
-/// The UI only knows this interface. Two implementations are available:
-/// `SimulatedTelemetrySource` (always built) and `GrpcTelemetrySource`
-/// (built when the Qt Grpc/Protobuf modules are present).
+/// The UI only knows this interface. Three implementations are available:
+/// `HidTelemetrySource` (direct `/dev/hidraw*`), `SimulatedTelemetrySource`
+/// (always built) and `GrpcTelemetrySource` (built when the Qt Grpc/Protobuf
+/// modules are present).
 class TelemetrySource : public QObject
 {
     Q_OBJECT
@@ -66,6 +67,9 @@ public:
 signals:
     void positionReceived(const PositionSample &sample);
     void rotationReceived(const RotationSample &sample);
+    /// Bitfield from the firmware's report 3; only the direct HID source
+    /// emits it today.
+    void buttonsReceived(quint32 buttons);
     void logReceived(const LogLine &line);
     void connectionChanged(bool connected, const QString &detail);
     void errorOccurred(const QString &message);

@@ -6,9 +6,10 @@ set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# The visualizer itself only needs Core/Gui/Widgets. The daemon transport is
-# optional: when Qt Grpc and Qt Protobuf are installed, the live client is
-# compiled in; otherwise the UI runs in Demo (simulator) mode.
+# The visualizer itself only needs Core/Gui/Widgets. Direct USB HID access is
+# implemented with Linux hidraw ioctls and has no extra dependencies. The
+# daemon transport is optional: when Qt Grpc and Qt Protobuf are installed, the
+# live client is compiled in; otherwise the UI runs in Demo or HID mode.
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets)
 find_package(Qt6 QUIET COMPONENTS Test)
 find_package(Qt6 QUIET COMPONENTS Network Grpc Protobuf ProtobufWellKnownTypes)
@@ -65,7 +66,7 @@ if(TARGET Qt6::Network
     )
 else()
     message(STATUS
-        "Qt Grpc/Protobuf not found: building the visualizer in simulator-only mode")
+        "Qt Grpc/Protobuf not found: building the visualizer without the gRPC daemon transport")
 endif()
 
 qt_add_executable(spatial-ui
@@ -74,6 +75,10 @@ qt_add_executable(spatial-ui
     src/main_window.h
     src/device_view.cpp
     src/device_view.h
+    src/hid_report.cpp
+    src/hid_report.h
+    src/hid_source.cpp
+    src/hid_source.h
     src/sparkline.cpp
     src/sparkline.h
     src/simulated_source.cpp

@@ -30,6 +30,7 @@
 #include <cmath>
 
 #include "device_view.h"
+#include "hid_source.h"
 #include "simulated_source.h"
 #include "sparkline.h"
 
@@ -285,9 +286,9 @@ private:
     double m_value = 0.0;
 };
 
-MainWindow::MainWindow(QString socketName, bool startInDemo, QWidget *parent)
-    : QMainWindow(parent), m_socketName(std::move(socketName)),
-      m_startInDemo(startInDemo)
+MainWindow::MainWindow(QString socketName,
+                       std::optional<SourceMode> initialSource, QWidget *parent)
+    : QMainWindow(parent), m_socketName(std::move(socketName))
 {
     qApp->setStyleSheet(QString::fromLatin1(kStyleSheet));
 
@@ -325,13 +326,25 @@ MainWindow::MainWindow(QString socketName, bool startInDemo, QWidget *parent)
     m_statsTimer->start();
 
     statusBar()->showMessage(
-        QStringLiteral("Ready · press Connect or enable Demo mode"));
+        QStringLiteral("Ready · choose a source and press Connect"));
     auto *version = new QLabel(QStringLiteral("spatial-ui · prototype"));
     statusBar()->addPermanentWidget(version);
 
-    if (m_startInDemo) {
-        m_demoButton->setChecked(true);
+    if (initialSource) {
+        const int index =
+            m_sourceCombo->findData(static_cast<int>(*initialSource));
+        if (index >= 0)
+            m_sourceCombo->setCurrentIndex(index);
         startSource();
+    } else {
+#if !SPATIAL_HAS_GRPC && defined(Q_OS_LINUX)
+        // Without the daemon transport, direct USB HID is the only way to get
+        // real data, so make it the default selection.
+        const int index =
+            m_sourceCombo->findData(static_cast<int>(SourceMode::UsbHid));
+        if (index >= 0)
+            m_sourceCombo->setCurrentIndex(index);
+#endif
     }
 }
 
@@ -458,14 +471,21 @@ void MainWindow::buildToolbar()
             &MainWindow::toggleConnection);
     toolbar->addWidget(m_connectButton);
 
-    m_demoButton = new QPushButton(QStringLiteral("Demo mode"), this);
-    m_demoButton->setCheckable(true);
-    m_demoButton->setCursor(Qt::PointingHandCursor);
-    m_demoButton->setToolTip(
-        QStringLiteral("Generate synthetic telemetry without a daemon"));
-    connect(m_demoButton, &QPushButton::toggled, this,
-            &MainWindow::onDemoToggled);
-    toolbar->addWidget(m_demoButton);
+    toolbar->addWidget(new QLabel(QStringLiteral("Source"), this));
+
+    m_sourceCombo = new QComboBox(this);
+    m_sourceCombo->addItem(QStringLiteral("Daemon (gRPC)"),
+                           static_cast<int>(SourceMode::Daemon));
+    m_sourceCombo->addItem(QStringLiteral("USB HID (direct)"),
+                           static_cast<int>(SourceMode::UsbHid));
+    m_sourceCombo->addItem(QStringLiteral("Demo (simulator)"),
+                           static_cast<int>(SourceMode::Demo));
+    m_sourceCombo->setToolTip(
+        QStringLiteral("gRPC daemon, direct /dev/hidraw access, or the "
+                       "built-in simulator"));
+    connect(m_sourceCombo, &QComboBox::currentIndexChanged, this,
+            &MainWindow::onSourceChanged);
+    toolbar->addWidget(m_sourceCombo);
 
     m_logButton = new QPushButton(QStringLiteral("Logs"), this);
     m_logButton->setCheckable(true);
@@ -474,7 +494,7 @@ void MainWindow::buildToolbar()
     toolbar->addWidget(m_logButton);
 
     toolbar->addSeparator();
-    toolbar->addWidget(new QLabel(QStringLiteral("Socket"), this));
+    toolbar->addWidget(new QLabel(QStringLiteral("Daemon socket"), this));
 
     m_socketEdit = new QLineEdit(m_socketName, this);
     m_socketEdit->setFixedWidth(190);
@@ -488,7 +508,7 @@ void MainWindow::buildToolbar()
     toolbar->addWidget(spacer);
 
     auto *hint = new QLabel(
-        QStringLiteral("daemon.proto · gRPC over abstract socket"), this);
+        QStringLiteral("gRPC daemon · direct HID · simulator"), this);
     hint->setObjectName(QStringLiteral("toolbarHint"));
     toolbar->addWidget(hint);
 }
@@ -543,7 +563,7 @@ QWidget *MainWindow::buildSidePanel()
     connectionGrid->setHorizontalSpacing(12);
     connectionGrid->setVerticalSpacing(6);
     connectionGrid->addWidget(fieldLabel(QStringLiteral("Transport"), connection), 0, 0);
-    connectionGrid->addWidget(fieldLabel(QStringLiteral("Socket"), connection), 1, 0);
+    connectionGrid->addWidget(fieldLabel(QStringLiteral("Endpoint"), connection), 1, 0);
 
     m_sourceLabel = new QLabel(QStringLiteral("—"), connection);
     m_sourceLabel->setObjectName(QStringLiteral("mono"));
@@ -649,17 +669,19 @@ QWidget *MainWindow::buildSidePanel()
         telemetryGrid->addWidget(target, row, 1);
     };
 
-    addStat(0, QStringLiteral("Report rate"), m_rateLabel);
-    addStat(1, QStringLiteral("Samples"), m_samplesLabel);
-    addStat(2, QStringLiteral("Last update"), m_ageLabel);
-    addStat(3, QStringLiteral("Session"), m_sessionLabel);
+    addStat(0, QStringLiteral("Buttons"), m_buttonsLabel);
+    addStat(1, QStringLiteral("Report rate"), m_rateLabel);
+    addStat(2, QStringLiteral("Samples"), m_samplesLabel);
+    addStat(3, QStringLiteral("Last update"), m_ageLabel);
+    addStat(4, QStringLiteral("Session"), m_sessionLabel);
     telemetryGrid->setColumnStretch(1, 1);
     cardLayout(telemetry)->addLayout(telemetryGrid);
 
     auto *note = new QLabel(
         QStringLiteral("Sensor health and calibration flags are not exported "
-                       "by daemon.proto yet. Extend the contract with a "
-                       "diagnostics message to show per-sensor state here."),
+                       "by daemon.proto yet. The button bitfield is available "
+                       "in direct HID mode; extend the contract with a "
+                       "diagnostics message to show it for the daemon too."),
         telemetry);
     note->setObjectName(QStringLiteral("cardHint"));
     note->setWordWrap(true);
@@ -693,19 +715,41 @@ void MainWindow::toggleConnection()
     startSource();
 }
 
-void MainWindow::onDemoToggled(bool checked)
+void MainWindow::onSourceChanged(int index)
 {
-    Q_UNUSED(checked);
-    if (m_source)
-        startSource();
+    Q_UNUSED(index);
+    updateControls();
+}
+
+SourceMode MainWindow::sourceMode() const
+{
+    if (!m_sourceCombo)
+        return SourceMode::Daemon;
+    return static_cast<SourceMode>(m_sourceCombo->currentData().toInt());
+}
+
+void MainWindow::updateControls()
+{
+    const bool daemon = sourceMode() == SourceMode::Daemon;
+    if (m_socketEdit)
+        m_socketEdit->setEnabled(!m_source && daemon);
+    if (m_sourceCombo)
+        m_sourceCombo->setEnabled(!m_source);
 }
 
 void MainWindow::startSource()
 {
     stopSource();
 
-    const bool demo = m_demoButton->isChecked();
-    if (demo) {
+    const SourceMode mode = sourceMode();
+
+    if (mode == SourceMode::UsbHid) {
+        m_socketLabel->setText(QStringLiteral("USB 0xC0DE:0xCAFE"));
+        setSource(new HidTelemetrySource(this));
+        return;
+    }
+
+    if (mode == SourceMode::Demo) {
         m_socketLabel->setText(QStringLiteral("in-process"));
         setSource(new SimulatedTelemetrySource(this));
         return;
@@ -724,11 +768,23 @@ void MainWindow::startSource()
         QStringLiteral(
             "This build was configured without the Qt Grpc and Protobuf "
             "modules, so it cannot reach the daemon.\n\nThe visualizer will "
-            "run in Demo mode instead. Install the Qt modules and reconfigure "
-            "CMake to enable live data."));
-    m_demoButton->setChecked(true);
+            "use direct USB HID instead when available. You can also select "
+            "Demo (simulator) in the Source list."));
+#if defined(Q_OS_LINUX)
+    const int hidIndex =
+        m_sourceCombo->findData(static_cast<int>(SourceMode::UsbHid));
+    if (hidIndex >= 0)
+        m_sourceCombo->setCurrentIndex(hidIndex);
+    m_socketLabel->setText(QStringLiteral("USB 0xC0DE:0xCAFE"));
+    setSource(new HidTelemetrySource(this));
+#else
+    const int demoIndex =
+        m_sourceCombo->findData(static_cast<int>(SourceMode::Demo));
+    if (demoIndex >= 0)
+        m_sourceCombo->setCurrentIndex(demoIndex);
     m_socketLabel->setText(QStringLiteral("in-process"));
     setSource(new SimulatedTelemetrySource(this));
+#endif
 #endif
 }
 
@@ -742,13 +798,14 @@ void MainWindow::stopSource()
     }
 
     m_connectButton->setText(QStringLiteral("Connect"));
-    m_socketEdit->setEnabled(true);
     m_view->setOnline(false);
     m_sourceLabel->setText(QStringLiteral("—"));
+    m_buttonsLabel->setText(QStringLiteral("—"));
     m_rateLabel->setText(QStringLiteral("—"));
     m_ageLabel->setText(QStringLiteral("—"));
     m_sessionLabel->setText(QStringLiteral("—"));
     updatePill(false, QStringLiteral("Not connected"));
+    updateControls();
 }
 
 void MainWindow::setSource(TelemetrySource *source)
@@ -768,6 +825,8 @@ void MainWindow::setSource(TelemetrySource *source)
             &MainWindow::onPositionReceived);
     connect(m_source, &TelemetrySource::rotationReceived, this,
             &MainWindow::onRotationReceived);
+    connect(m_source, &TelemetrySource::buttonsReceived, this,
+            &MainWindow::onButtonsReceived);
     connect(m_source, &TelemetrySource::logReceived, this,
             &MainWindow::onLogReceived);
     connect(m_source, &TelemetrySource::connectionChanged, this,
@@ -782,12 +841,13 @@ void MainWindow::setSource(TelemetrySource *source)
     m_lastSample.invalidate();
     m_uptime.restart();
     m_sessionLabel->setText(QStringLiteral("00:00"));
+    m_buttonsLabel->setText(QStringLiteral("—"));
 
     m_connectButton->setText(QStringLiteral("Disconnect"));
-    m_socketEdit->setEnabled(false);
     m_sourceLabel->setText(m_source->displayName());
     m_view->setOnline(false);
     updatePill(false, QStringLiteral("Starting…"));
+    updateControls();
 
     m_source->start();
 }
@@ -819,6 +879,12 @@ void MainWindow::onRotationReceived(const RotationSample &sample)
     }
 }
 
+void MainWindow::onButtonsReceived(quint32 buttons)
+{
+    m_buttonsLabel->setText(
+        QStringLiteral("0x%1").arg(buttons, 8, 16, QLatin1Char('0')));
+}
+
 void MainWindow::onLogReceived(const LogLine &line)
 {
     appendLog(line);
@@ -828,6 +894,9 @@ void MainWindow::onConnectionChanged(bool connected, const QString &detail)
 {
     m_view->setOnline(connected);
     updatePill(connected, detail);
+
+    if (!connected && m_buttonsLabel)
+        m_buttonsLabel->setText(QStringLiteral("—"));
 
     if (connected) {
         statusBar()->showMessage(

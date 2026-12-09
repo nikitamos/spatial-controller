@@ -24,6 +24,20 @@ message RotationMeasurement {
   uint64 timestamp_micros = 7;
 }
 
+message RotationModuleFault {
+
+}
+message PositionModuleFault {
+
+}
+
+message Fault {
+  oneof fault {
+    RotationModuleFault rotation = 1;
+    PositionModuleFault position = 2;
+  }
+}
+
 enum LogSeverity {
   LOG_SEVERITY_TRACE   = 0;
   LOG_SEVERITY_DEBUG   = 1;

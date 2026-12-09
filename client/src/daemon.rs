@@ -15,7 +15,7 @@ pub async fn serve(path: impl AsRef<Path>) -> std::io::Result<()> {
     let path = path.as_ref();
     let state = DaemonState::new();
 
-    let (ctrl, _join) = match Controller::serve(Duration::from_millis(80)) {
+    let (ctrl, _join) = match Controller::serve(Duration::from_millis(20)) {
         Ok(x) => {
             tracing::info!("controller connected");
             x

@@ -78,3 +78,10 @@ class SpatialClient:
 
     def raw_positions(self, timeout: float = 5.0) -> Iterator[daemon_pb2.RawPosition]:
         return self._stub.RawPositions(empty_pb2.Empty(), timeout=timeout)
+
+    def rotation_magnetic_field(
+        self, timeout: float | None = None
+    ) -> Iterator[daemon_pb2.RotationMeasurement]:
+        """Stream raw magnetic-field measurements from both sensors."""
+
+        return self._stub.RotationMagneticField(empty_pb2.Empty(), timeout=timeout)

@@ -82,7 +82,7 @@ async fn fetch_readings<I: I2c + 'static, M: I2c + 'static>(
     let mut send_raw = true;
     const ALPHA: f32 = 0.4;
     loop {
-        Timer::after_millis(100).await;
+        Timer::after_millis(20).await;
 
         // Second sensor: MLX90393 on I2C2. Same role as the TLE493D, but on a
         // different bus and with the hard-iron offset removed.

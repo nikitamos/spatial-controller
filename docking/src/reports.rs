@@ -37,7 +37,7 @@ pub trait HidReport: IntoBytes + Immutable + KnownLayout {
 }
 pub mod nav {
     use super::HidReport;
-    use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
+    use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, TryFromBytes, Unaligned};
     #[derive(IntoBytes, FromBytes, Immutable, Unaligned, KnownLayout, Clone, Debug)]
     #[repr(C, packed)]
     pub struct Rotation {
@@ -69,10 +69,17 @@ pub mod nav {
         pub tle_z: f32,
         pub mlx_x: f32,
         pub mlx_y: f32,
-        pub mlx_z: f32
+        pub mlx_z: f32,
     }
     impl HidReport for RawRotationMeasurements {
         const REPORT_ID: u8 = 4;
+    }
+
+    #[derive(IntoBytes, TryFromBytes, Immutable, Unaligned, KnownLayout, Clone, Debug)]
+    #[repr(u8)]
+    pub enum Fault {
+        Position = 0,
+        Rotation = 1,
     }
 
     #[repr(C, packed)]

@@ -6,10 +6,13 @@ use core::{
 // use libm::Float;
 
 use defmt::Debug2Format;
-use docking::reports::{self, nav::{Buttons, RawRotationMeasurements, Rotation}};
+use docking::reports::{
+    fault::{Fault, Kind as FaultKind, Module as FaultModule, RotationSensor as FaultSensor},
+    nav::{Buttons, RawRotationMeasurements, Rotation},
+};
 use embassy_futures::join::join;
 use embassy_stm32::{exti::ExtiInput, gpio::Input, mode::Async};
-use embassy_time::{Delay, Timer};
+use embassy_time::{Delay, Duration, Instant, Timer};
 use embedded_hal::i2c::I2c;
 use glam::{I16Vec3, IVec3, Vec3};
 use tle493d::{
@@ -69,6 +72,60 @@ impl defmt::Format for VecFmt {
     }
 }
 
+/// How often an active fault is re-announced when it does not change.
+///
+/// The host latches faults, but a daemon that starts or reconnects after the
+/// initial announcement would otherwise never learn about a fault that stays
+/// active, so the device repeats it at a low rate. The daemon ignores repeats
+/// that do not change its latched state.
+const FAULT_REFRESH: Duration = Duration::from_secs(1);
+
+/// Tracks the fault last reported for one sensor.
+///
+/// A state change is reported immediately; an unchanged active fault is
+/// repeated once per [`FAULT_REFRESH`] as a heartbeat. The host latches the
+/// records and ignores repeats.
+struct FaultLatch {
+    sensor: FaultSensor,
+    current: Option<FaultKind>,
+    last_report: Option<Instant>,
+}
+
+impl FaultLatch {
+    const fn new(sensor: FaultSensor) -> Self {
+        Self {
+            sensor,
+            current: None,
+            last_report: None,
+        }
+    }
+
+    fn update(&mut self, sink: &UsbHidSink, fault: Option<FaultKind>) {
+        let changed = self.current != fault;
+        let refresh = !changed
+            && self.current.is_some()
+            && self
+                .last_report
+                .is_none_or(|last| last.elapsed() >= FAULT_REFRESH);
+
+        if !changed && !refresh {
+            return;
+        }
+
+        let report = match (fault, self.current) {
+            (Some(kind), _) => Fault::raised(FaultModule::Rotation, self.sensor.wire(), kind),
+            (None, Some(previous)) => {
+                Fault::cleared(FaultModule::Rotation, self.sensor.wire(), previous)
+            }
+            (None, None) => return,
+        };
+
+        self.current = fault;
+        self.last_report = fault.map(|_| Instant::now());
+        sink.send(report);
+    }
+}
+
 // #[embassy_executor::task]
 async fn fetch_readings<I: I2c + 'static, M: I2c + 'static>(
     sender: &'static UsbHidSink,
@@ -80,6 +137,8 @@ async fn fetch_readings<I: I2c + 'static, M: I2c + 'static>(
     let mut prev_smoothed: Vec3 = Vec3::ZERO;
     let mut prev_raw = I16Vec3::ZERO;
     let mut send_raw = true;
+    let mut tle_fault = FaultLatch::new(FaultSensor::Tle493d);
+    let mut mlx_fault = FaultLatch::new(FaultSensor::Mlx90393);
     const ALPHA: f32 = 0.4;
     loop {
         Timer::after_millis(20).await;
@@ -90,10 +149,12 @@ async fn fetch_readings<I: I2c + 'static, M: I2c + 'static>(
             Ok(data) => {
                 let b = Vec3::new(data.x, data.y, data.z) * 1e-3 - mlx_offset;
                 defmt::debug!("mlx={} t={}", VecFmt(b), data.t);
-                Some(b)
+                mlx_fault.update(sender, (!b.is_finite()).then_some(FaultKind::InvalidData));
+                b.is_finite().then_some(b)
             }
             Err(e) => {
                 defmt::error!("MLX90393 measurement failed: {}", Debug2Format(&e));
+                mlx_fault.update(sender, Some(FaultKind::OutOfRange));
                 None
             }
         };
@@ -110,6 +171,12 @@ async fn fetch_readings<I: I2c + 'static, M: I2c + 'static>(
                 }
 
                 let b = glam::Vec3::from(field) - TLE_HARD_IRON_OFFSET_MT;
+                tle_fault.update(sender, (!b.is_finite()).then_some(FaultKind::InvalidData));
+
+                if !b.is_finite() {
+                    continue;
+                }
+
                 if send_raw {
                     defmt::debug!("Sending raw measurement");
                     let mlx = mlx_field.unwrap_or(Vec3::ZERO);
@@ -121,9 +188,6 @@ async fn fetch_readings<I: I2c + 'static, M: I2c + 'static>(
                         mlx_y: mlx.y,
                         mlx_z: mlx.z,
                     });
-                }
-                if b.is_nan() {
-                    continue;
                 }
                 let f = ALPHA * b + prev_smoothed * (1.0 - ALPHA);
                 prev_smoothed = f;
@@ -157,16 +221,15 @@ async fn fetch_readings<I: I2c + 'static, M: I2c + 'static>(
                 prev_angles = euler;
                 if BUTTON_DOWN.load(Relaxed) {
                     send_raw = !send_raw;
-                } 
+                }
             }
             Err(e) => {
                 defmt::error!("Failed to perform measurement: {}", Debug2Format(&e));
+                tle_fault.update(sender, Some(FaultKind::OutOfRange));
             }
         }
     }
 }
-
-use embassy_time::Duration;
 
 async fn button_task(mut button: ExtiInput<'_, Async>, notifier: &AtomicBool) {
     loop {

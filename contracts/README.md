@@ -1,0 +1,86 @@
+# Host contract
+
+[`daemon.proto`](daemon.proto) is the single source of truth for the host API.
+The daemon serves it over an abstract Unix domain socket (see the top-level
+`README.md`), and the generated stubs are consumed by the Blender plugin
+(Python) and the Qt UI.
+
+## Services
+
+| RPC | Kind | Purpose |
+| --- | --- | --- |
+| `WatchLogs(LogFilter)` | server stream | Daemon log entries, filtered by minimum severity. |
+| `LastLog(Empty)` | unary | The most recent log entry. |
+| `RawRotations(Empty)` | server stream | Raw rotation counters as reported by the device. |
+| `RotationMagneticField(Empty)` | server stream | TLE493D and MLX90393 flux densities in mT. |
+| `RawPositions(Empty)` | server stream | Raw position counters (position module). |
+| `WatchFaults(FaultFilter)` | server stream | Fault state transitions; the active set is sent first. |
+| `ActiveFaults(Empty)` | unary | The currently active faults. |
+
+## Faults
+
+A fault belongs to one sensor and has a kind. The device reports state changes
+(raise/clear) over HID report 5 and re-announces active faults once per second —
+see [`../docking/README.md`](../docking/README.md) for the wire format — so the
+daemon latches the active set and republishes every transition as a `Fault`
+message:
+
+- `active = true` — the fault was raised, or its kind changed while it stayed
+  active (then a new message with the new kind is sent).
+- `active = false` — the fault was cleared; the message still carries the kind
+  that was active, so clients can report what went away.
+
+At most one fault is active per sensor. `timestamp_micros` is the host time of
+the transition.
+
+`WatchFaults` subscribes before it takes the snapshot, so no transition can be
+lost; a transition that happens in between may be delivered twice, and clients
+can deduplicate by `timestamp_micros`. `ActiveFaults` is a plain snapshot for
+clients that do not want a subscription. When the device disconnects, the
+daemon publishes a clear for every latched fault; a device that is still
+faulted re-announces it after reconnecting.
+
+Filters are conjunctive and empty fields match everything:
+
+```proto
+FaultFilter {
+  modules: [MODULE_ID_POSITION],
+  kinds:   [FAULT_KIND_INVALID_DATA],
+}
+```
+
+Only the enumerated values are accepted as filter values; `*_UNSPECIFIED` and
+unknown numbers are rejected with `INVALID_ARGUMENT`.
+
+### Identifiers
+
+The HID report uses zero-based identifiers of its own; the gRPC contract
+remaps them so that zero stays "unspecified":
+
+| HID `module` | gRPC |
+| --- | --- |
+| `0` | `MODULE_ID_ROTATION` |
+| `1` | `MODULE_ID_POSITION` |
+
+| HID rotation `sensor` | gRPC |
+| --- | --- |
+| `0` | `ROTATION_SENSOR_ID_TLE493D` |
+| `1` | `ROTATION_SENSOR_ID_MLX90393` |
+
+Position sensors are numbered `1..=5` in both layers and are carried in
+`PositionModuleFault.sensor`. Unknown identifiers still reach clients (as
+`*_UNSPECIFIED` for the rotation sensor, or with the raw number for a
+position sensor) so that a firmware/daemon version skew is visible rather
+than silently dropped. A report from an unknown module is published without a
+`source`, because no known module case would describe it correctly.
+
+## Adding a fault kind
+
+1. Add the variant to `docking::reports::fault::Kind` (wire value `3`, `4`, …).
+2. Add the matching enum value to `FaultKind` in `daemon.proto` with the same
+   meaning.
+3. Map it in `client/src/daemon.rs` (`fault_kind`).
+4. Raise it from the module that detects it.
+
+The HID `kind` field has a logical range of `0..=255`, so new kinds do not
+change the report descriptor. New sensors do: see `../docking/README.md`.

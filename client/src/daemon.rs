@@ -2,11 +2,17 @@
 
 use std::{path::Path, process::exit, time::Duration};
 
-use docking::reports::nav::{Position, RawRotationMeasurements, Rotation};
+use docking::reports::{
+    fault::{Module as FaultModule, RotationSensor},
+    nav::{Position, RawRotationMeasurements, Rotation},
+};
 
 use crate::{
-    Controller,
-    grpc::contracts::{RawPosition, RawRotation, RotationMeasurement},
+    Controller, FaultEvent,
+    grpc::contracts::{
+        Fault, FaultKind, PositionModuleFault, RawPosition, RawRotation, RotationMeasurement,
+        RotationModuleFault, RotationSensorId, fault,
+    },
     service::{DaemonState, SpatialService},
 };
 
@@ -63,5 +69,67 @@ pub fn raw_rotation_measurement(
         mlx_y,
         mlx_z,
         timestamp_micros: 0,
+    }
+}
+
+/// Convert a fault reported by the device into its gRPC representation.
+pub fn fault(event: FaultEvent) -> Fault {
+    let FaultEvent {
+        fault,
+        timestamp_micros,
+    } = event;
+
+    let source = match fault.module().ok() {
+        Some(FaultModule::Rotation) => fault::Source::Rotation(RotationModuleFault {
+            sensor: rotation_sensor(fault.sensor).into(),
+            kind: fault_kind(fault.kind()).into(),
+        }),
+        Some(FaultModule::Position) => fault::Source::Position(PositionModuleFault {
+            sensor: u32::from(fault.sensor),
+            kind: fault_kind(fault.kind()).into(),
+        }),
+        None => {
+            // Unknown module: the transition is still published (so clients
+            // see that something changed), but without a source, because
+            // pretending it belongs to a known module would be misleading.
+            tracing::warn!(
+                module = fault.module,
+                sensor = fault.sensor,
+                "unknown fault module"
+            );
+            return Fault {
+                source: None,
+                active: fault.is_active(),
+                timestamp_micros,
+            };
+        }
+    };
+
+    Fault {
+        source: Some(source),
+        active: fault.is_active(),
+        timestamp_micros,
+    }
+}
+
+fn rotation_sensor(sensor: u8) -> RotationSensorId {
+    match RotationSensor::try_from(sensor) {
+        Ok(RotationSensor::Tle493d) => RotationSensorId::Tle493d,
+        Ok(RotationSensor::Mlx90393) => RotationSensorId::Mlx90393,
+        Err(sensor) => {
+            tracing::warn!(sensor, "unknown rotation sensor in fault report");
+            RotationSensorId::Unspecified
+        }
+    }
+}
+
+fn fault_kind(kind: Result<docking::reports::fault::Kind, u8>) -> FaultKind {
+    match kind {
+        Ok(docking::reports::fault::Kind::OutOfRange) => FaultKind::SensorOutOfRange,
+        Ok(docking::reports::fault::Kind::InvalidData) => FaultKind::InvalidData,
+        Err(kind) => {
+            tracing::warn!(kind, "unknown fault kind in fault report");
+            FaultKind::Unspecified
+        }
     }
 }

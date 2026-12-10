@@ -15,7 +15,10 @@ use tokio_stream::{
 use tonic::{Request, Response, Status, transport::Server};
 
 use crate::grpc::contracts::{
-    LogEntry, LogFilter, LogSeverity, RawPosition, RawRotation, RotationMeasurement, spatial_controller_daemon_server::{SpatialControllerDaemon, SpatialControllerDaemonServer},
+    Fault, FaultFilter, FaultKind, FaultSnapshot, LogEntry, LogFilter, LogSeverity, ModuleId,
+    PositionModuleFault, RawPosition, RawRotation, RotationMeasurement, RotationModuleFault,
+    RotationSensorId, fault,
+    spatial_controller_daemon_server::{SpatialControllerDaemon, SpatialControllerDaemonServer},
 };
 
 pub use crate::DEFAULT_SOCKET_PATH;
@@ -34,6 +37,29 @@ fn severity_cycle(step: u64) -> LogSeverity {
         3 => LogSeverity::Warning,
         _ => LogSeverity::Error,
     }
+}
+
+/// Whether a fault passes a client filter. Mirrors the daemon's matching:
+/// empty filter fields match everything.
+fn fault_matches(filter: &FaultFilter, fault: &Fault) -> bool {
+    let (module, kind) = match &fault.source {
+        Some(fault::Source::Rotation(rotation)) => (
+            Some(ModuleId::Rotation),
+            FaultKind::try_from(rotation.kind).ok(),
+        ),
+        Some(fault::Source::Position(position)) => (
+            Some(ModuleId::Position),
+            FaultKind::try_from(position.kind).ok(),
+        ),
+        None => (None, None),
+    };
+
+    let module_matches =
+        filter.modules.is_empty() || module.is_some_and(|m| filter.modules.contains(&(m as i32)));
+    let kind_matches =
+        filter.kinds.is_empty() || kind.is_some_and(|k| filter.kinds.contains(&(k as i32)));
+
+    module_matches && kind_matches
 }
 
 #[tonic::async_trait]
@@ -151,9 +177,95 @@ impl SpatialControllerDaemon for MockDaemon {
 
     async fn rotation_magnetic_field(
         &self,
-        request: tonic::Request<()>,
+        _request: tonic::Request<()>,
     ) -> Result<Response<Self::RotationMagneticFieldStream>, Status> {
         Ok(Response::new(Box::pin(tokio_stream::empty())))
+    }
+
+    type WatchFaultsStream = ResponseStream<Fault>;
+
+    async fn watch_faults(
+        &self,
+        request: Request<FaultFilter>,
+    ) -> Result<Response<Self::WatchFaultsStream>, Status> {
+        let filter = request.into_inner();
+        let (tx, rx) = mpsc::channel(32);
+        tokio::spawn(async move {
+            // A fixed script that exercises both modules and both kinds:
+            // raise and clear a rotation fault, then a position fault.
+            let script = [
+                (
+                    500,
+                    Fault {
+                        source: Some(fault::Source::Rotation(RotationModuleFault {
+                            sensor: RotationSensorId::Tle493d as i32,
+                            kind: FaultKind::SensorOutOfRange as i32,
+                        })),
+                        active: true,
+                        timestamp_micros: 0,
+                    },
+                ),
+                (
+                    2_000,
+                    Fault {
+                        source: Some(fault::Source::Rotation(RotationModuleFault {
+                            sensor: RotationSensorId::Tle493d as i32,
+                            kind: FaultKind::SensorOutOfRange as i32,
+                        })),
+                        active: false,
+                        timestamp_micros: 0,
+                    },
+                ),
+                (
+                    500,
+                    Fault {
+                        source: Some(fault::Source::Position(PositionModuleFault {
+                            sensor: 2,
+                            kind: FaultKind::InvalidData as i32,
+                        })),
+                        active: true,
+                        timestamp_micros: 0,
+                    },
+                ),
+                (
+                    2_000,
+                    Fault {
+                        source: Some(fault::Source::Position(PositionModuleFault {
+                            sensor: 2,
+                            kind: FaultKind::InvalidData as i32,
+                        })),
+                        active: false,
+                        timestamp_micros: 0,
+                    },
+                ),
+            ];
+
+            loop {
+                for (delay_ms, mut fault) in script {
+                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+
+                    if !fault_matches(&filter, &fault) {
+                        continue;
+                    }
+
+                    fault.timestamp_micros = crate::timestamp_micros();
+
+                    if tx.send(Ok(fault)).await.is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+
+        Ok(Response::new(Box::pin(ReceiverStream::new(rx))))
+    }
+
+    async fn active_faults(
+        &self,
+        _request: Request<()>,
+    ) -> Result<Response<FaultSnapshot>, Status> {
+        // The mock does not latch the synthetic stream above.
+        Ok(Response::new(FaultSnapshot { faults: Vec::new() }))
     }
 }
 

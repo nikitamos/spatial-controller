@@ -13,6 +13,29 @@
 using namespace hid::rdf;
 using namespace hid::page;
 
+// Vendor-defined usage page used by the controller's own reports.
+//
+// Page 0xFF00 is reserved for vendor use, so the usages below cannot collide
+// with any standard HID usage.
+namespace spatial {
+enum class page : std::uint16_t {};
+enum class usage : std::uint16_t {
+  FAULT_MODULE = 0x01,
+  FAULT_SENSOR = 0x02,
+  FAULT_KIND = 0x03,
+  FAULT_STATE = 0x04,
+};
+} // namespace spatial
+
+namespace hid::page {
+template <> constexpr auto get_info<spatial::page>() {
+  return info(0xFF00, 0xFFFF, "Spatial Controller");
+}
+template <> constexpr auto get_info<spatial::usage>() {
+  return info(0xFF00, 0xFFFF, "Spatial Controller");
+}
+} // namespace hid::page
+
 template <typename Int>
 constexpr auto logical_full_range = logical_limits(
     std::numeric_limits<Int>::min(), std::numeric_limits<Int>::max());
@@ -30,6 +53,41 @@ constexpr auto magnetometer = collection::physical(
     // report_count(3),
     // input::absolute_variable()
 );
+
+// Vendor-defined fault report (input, report ID 5).
+//
+// One record per report: which module raised the fault, which sensor of the
+// module, why, and whether the fault was raised or cleared. The device sends a
+// report only on a state change; the host latches the records.
+//
+//    module: 0 = orientation, 1 = position
+//    sensor: orientation -> 0 = TLE493D, 1 = MLX90393
+//            position    -> 1..=5 (the position module numbers its sensors)
+//    kind:   1 = sensor out of range, 2 = invalid data (more may follow)
+//    state:  0 = cleared, 1 = active
+constexpr auto fault_report = collection::application(
+    usage_page<spatial::page>(),
+    report_id(5),
+    logical_limits(0, 1),
+    usage<1>(spatial::usage::FAULT_MODULE),
+    report_size(8),
+    report_count(1),
+    input::absolute_variable(),
+    logical_limits(0, 5),
+    usage<1>(spatial::usage::FAULT_SENSOR),
+    report_size(8),
+    report_count(1),
+    input::absolute_variable(),
+    logical_limits(0, 255),
+    usage<1>(spatial::usage::FAULT_KIND),
+    report_size(8),
+    report_count(1),
+    input::absolute_variable(),
+    logical_limits(0, 1),
+    usage<1>(spatial::usage::FAULT_STATE),
+    report_size(8),
+    report_count(1),
+    input::absolute_variable());
 
 constexpr auto controller_report_desc = descriptor(
     usage_page<generic_desktop>(),
@@ -77,7 +135,8 @@ constexpr auto controller_report_desc = descriptor(
       report_size(32),
       report_count(6),
       input::absolute_variable()
-    )
+    ),
+    fault_report
     // collection::application(
     //     usage(generic_desktop::POINTER),
     //     collection::physical(

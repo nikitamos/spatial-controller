@@ -6,10 +6,16 @@ pub mod service;
 /// Default Unix domain socket path used by the daemon and its clients.
 pub const DEFAULT_SOCKET_PATH: &str = "\0spatial-daemon";
 
-use std::{thread::JoinHandle, time::Duration};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+    thread::JoinHandle,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use docking::reports::{
     DeserializedReport, REPORT_BUFFER_SIZE, deserialize_report,
+    fault::{Fault, State as FaultState},
     nav::{Position, RawRotationMeasurements, Rotation},
 };
 use hidapi::{HidApi, HidDevice, HidError};
@@ -47,12 +53,127 @@ type Result<T, E = Error> = std::result::Result<T, E>;
 
 pub struct ControllerConfig {}
 
+/// A fault transition together with the host time it was observed at.
+#[derive(Clone, Debug)]
+pub struct FaultEvent {
+    pub fault: Fault,
+    pub timestamp_micros: u64,
+}
+
+/// Latch of the faults that are currently active on the device.
+///
+/// The device reports state changes (and repeats active faults as a heartbeat),
+/// so the daemon keeps the active set to answer a state query without waiting
+/// for a transition.
+#[derive(Clone, Debug)]
+pub struct FaultRegistry {
+    events: broadcast::Sender<FaultEvent>,
+    active: Arc<Mutex<BTreeMap<(u8, u8), FaultEvent>>>,
+}
+
+impl Default for FaultRegistry {
+    fn default() -> Self {
+        Self {
+            events: broadcast::Sender::new(16),
+            active: Arc::default(),
+        }
+    }
+}
+
+impl FaultRegistry {
+    pub fn subscribe(&self) -> broadcast::Receiver<FaultEvent> {
+        self.events.subscribe()
+    }
+
+    /// The currently active faults, ordered by module and sensor.
+    pub fn active(&self) -> Vec<FaultEvent> {
+        self.active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .values()
+            .cloned()
+            .collect()
+    }
+
+    /// Latch a fault report and publish the transition.
+    ///
+    /// Returns `false` when the report does not change the latched state, e.g.
+    /// when the device repeats the fault it has already reported.
+    pub fn publish(&self, fault: Fault) -> bool {
+        let event = FaultEvent {
+            fault,
+            timestamp_micros: timestamp_micros(),
+        };
+        let key = (fault.module, fault.sensor);
+        let changed = {
+            let mut active = self
+                .active
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+            if fault.is_active() {
+                match active.get(&key) {
+                    Some(previous) if previous.fault.kind == fault.kind => false,
+                    _ => {
+                        active.insert(key, event.clone());
+                        true
+                    }
+                }
+            } else {
+                active.remove(&key).is_some()
+            }
+        };
+
+        if changed {
+            // An error only means that no one is subscribed, which is fine.
+            let _ = self.events.send(event);
+        }
+
+        changed
+    }
+
+    /// Forget every latched fault, publishing a clear for each.
+    ///
+    /// Called when the device goes away: its fault state cannot be observed
+    /// while it is disconnected, and keeping the old faults latched would
+    /// present stale data. A device that is still faulted re-announces its
+    /// faults when it reconnects.
+    pub fn clear_all(&self) {
+        let latched = {
+            let mut active = self
+                .active
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            core::mem::take(&mut *active)
+        };
+
+        for (_, event) in latched {
+            let mut fault = event.fault;
+            fault.state = FaultState::Cleared.wire();
+
+            let _ = self.events.send(FaultEvent {
+                fault,
+                timestamp_micros: timestamp_micros(),
+            });
+        }
+    }
+}
+
+/// Host time, microseconds since the Unix epoch.
+pub fn timestamp_micros() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_micros() as u64)
+        .unwrap_or(0)
+}
+
 #[derive(Clone, Debug)]
 pub struct ControllerHandle {
     rotation: broadcast::Sender<Rotation>,
     position: broadcast::Sender<Position>,
     log: broadcast::Sender<()>,
-    rot_mes: broadcast::Sender<RawRotationMeasurements>, // join: JoinHandle<()>,
+    rot_mes: broadcast::Sender<RawRotationMeasurements>,
+    faults: FaultRegistry,
 }
 
 pub trait ControllerEventSource: Send + Sync + 'static {
@@ -60,6 +181,9 @@ pub trait ControllerEventSource: Send + Sync + 'static {
     fn subscribe_position(&self) -> broadcast::Receiver<Position>;
     fn subscribe_logs(&self) -> broadcast::Receiver<()>;
     fn subscribe_rotation_measurements(&self) -> broadcast::Receiver<RawRotationMeasurements>;
+    fn subscribe_faults(&self) -> broadcast::Receiver<FaultEvent>;
+    /// Snapshot of the faults that are active right now.
+    fn active_faults(&self) -> Vec<FaultEvent>;
 }
 
 impl ControllerEventSource for ControllerHandle {
@@ -75,6 +199,12 @@ impl ControllerEventSource for ControllerHandle {
     fn subscribe_rotation_measurements(&self) -> broadcast::Receiver<RawRotationMeasurements> {
         self.rot_mes.subscribe()
     }
+    fn subscribe_faults(&self) -> broadcast::Receiver<FaultEvent> {
+        self.faults.subscribe()
+    }
+    fn active_faults(&self) -> Vec<FaultEvent> {
+        self.faults.active()
+    }
 }
 
 pub struct Controller {
@@ -82,6 +212,7 @@ pub struct Controller {
     position: broadcast::Sender<Position>,
     rot_mes: broadcast::Sender<RawRotationMeasurements>,
     log: broadcast::Sender<()>,
+    faults: FaultRegistry,
     hidapi: HidApi,
     device: Option<HidDevice>,
 }
@@ -104,6 +235,7 @@ impl Controller {
             position: broadcast::Sender::new(4),
             log: broadcast::Sender::new(4),
             rot_mes: broadcast::Sender::new(4),
+            faults: FaultRegistry::default(),
             hidapi,
             device: None,
         };
@@ -112,6 +244,7 @@ impl Controller {
             position: controller.position.clone(),
             rot_mes: controller.rot_mes.clone(),
             log: controller.log.clone(),
+            faults: controller.faults.clone(),
         };
 
         Ok((
@@ -140,6 +273,25 @@ impl Controller {
                         tracing::trace!(?raw_rotation);
                         let _ = self.rot_mes.send(raw_rotation);
                     }
+                    DeserializedReport::Fault(fault) => {
+                        self.faults.publish(fault);
+                        match (fault.module(), fault.kind()) {
+                            (Ok(module), Ok(kind)) => tracing::warn!(
+                                ?module,
+                                sensor = fault.sensor,
+                                ?kind,
+                                active = fault.is_active(),
+                                "device fault"
+                            ),
+                            _ => tracing::warn!(
+                                module = fault.module,
+                                sensor = fault.sensor,
+                                kind = fault.kind,
+                                state = fault.state,
+                                "device fault with unknown identifier"
+                            ),
+                        }
+                    }
                     DeserializedReport::Buttons(_buttons) => todo!(),
                 },
                 Err(Error::ReportDescriptor) => tracing::error!("invalid report descriptor"),
@@ -147,6 +299,7 @@ impl Controller {
                     // device probably disconnected
                     tracing::info!("device disconnected");
                     self.device = None;
+                    self.faults.clear_all();
                 }
                 Err(Error::HidApi(error)) => {
                     tracing::error!(error=%error,"device communication failed")

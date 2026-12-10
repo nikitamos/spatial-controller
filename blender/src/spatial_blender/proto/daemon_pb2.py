@@ -25,25 +25,41 @@ _sym_db = _symbol_database.Default()
 from google.protobuf import empty_pb2 as google_dot_protobuf_dot_empty__pb2
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x0c\x64\x61\x65mon.proto\x12\x13some.spatial.daemon\x1a\x1bgoogle/protobuf/empty.proto\":\n\x0bRawRotation\x12\r\n\x05raw_x\x18\x01 \x01(\x05\x12\r\n\x05raw_y\x18\x02 \x01(\x05\x12\r\n\x05raw_z\x18\x03 \x01(\x05\":\n\x0bRawPosition\x12\r\n\x05raw_x\x18\x01 \x01(\x05\x12\r\n\x05raw_y\x18\x02 \x01(\x05\x12\r\n\x05raw_z\x18\x03 \x01(\x05\"\x89\x01\n\x13RotationMeasurement\x12\r\n\x05tle_x\x18\x01 \x01(\x02\x12\r\n\x05tle_y\x18\x02 \x01(\x02\x12\r\n\x05tle_z\x18\x03 \x01(\x02\x12\r\n\x05mlx_x\x18\x04 \x01(\x02\x12\r\n\x05mlx_y\x18\x05 \x01(\x02\x12\r\n\x05mlx_z\x18\x06 \x01(\x02\x12\x18\n\x10timestamp_micros\x18\x07 \x01(\x04\"r\n\x08LogEntry\x12\x0f\n\x07\x63ontent\x18\x01 \x01(\t\x12\x0e\n\x06origin\x18\x02 \x01(\t\x12\x32\n\x08severity\x18\x03 \x01(\x0e\x32 .some.spatial.daemon.LogSeverity\x12\x11\n\ttimestamp\x18\x04 \x01(\t\"C\n\tLogFilter\x12\x36\n\x0cmin_severity\x18\x01 \x01(\x0e\x32 .some.spatial.daemon.LogSeverity*\x86\x01\n\x0bLogSeverity\x12\x16\n\x12LOG_SEVERITY_TRACE\x10\x00\x12\x16\n\x12LOG_SEVERITY_DEBUG\x10\x01\x12\x15\n\x11LOG_SEVERITY_INFO\x10\x02\x12\x18\n\x14LOG_SEVERITY_WARNING\x10\x03\x12\x16\n\x12LOG_SEVERITY_ERROR\x10\x04\x32\x9e\x03\n\x17SpatialControllerDaemon\x12L\n\tWatchLogs\x12\x1e.some.spatial.daemon.LogFilter\x1a\x1d.some.spatial.daemon.LogEntry0\x01\x12@\n\x07LastLog\x12\x16.google.protobuf.Empty\x1a\x1d.some.spatial.daemon.LogEntry\x12J\n\x0cRawRotations\x12\x16.google.protobuf.Empty\x1a .some.spatial.daemon.RawRotation0\x01\x12[\n\x15RotationMagneticField\x12\x16.google.protobuf.Empty\x1a(.some.spatial.daemon.RotationMeasurement0\x01\x12J\n\x0cRawPositions\x12\x16.google.protobuf.Empty\x1a .some.spatial.daemon.RawPosition0\x01\x62\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x0c\x64\x61\x65mon.proto\x12\x13some.spatial.daemon\x1a\x1bgoogle/protobuf/empty.proto\":\n\x0bRawRotation\x12\r\n\x05raw_x\x18\x01 \x01(\x05\x12\r\n\x05raw_y\x18\x02 \x01(\x05\x12\r\n\x05raw_z\x18\x03 \x01(\x05\":\n\x0bRawPosition\x12\r\n\x05raw_x\x18\x01 \x01(\x05\x12\r\n\x05raw_y\x18\x02 \x01(\x05\x12\r\n\x05raw_z\x18\x03 \x01(\x05\"\x89\x01\n\x13RotationMeasurement\x12\r\n\x05tle_x\x18\x01 \x01(\x02\x12\r\n\x05tle_y\x18\x02 \x01(\x02\x12\r\n\x05tle_z\x18\x03 \x01(\x02\x12\r\n\x05mlx_x\x18\x04 \x01(\x02\x12\r\n\x05mlx_y\x18\x05 \x01(\x02\x12\r\n\x05mlx_z\x18\x06 \x01(\x02\x12\x18\n\x10timestamp_micros\x18\x07 \x01(\x04\"z\n\x13RotationModuleFault\x12\x35\n\x06sensor\x18\x01 \x01(\x0e\x32%.some.spatial.daemon.RotationSensorId\x12,\n\x04kind\x18\x02 \x01(\x0e\x32\x1e.some.spatial.daemon.FaultKind\"S\n\x13PositionModuleFault\x12\x0e\n\x06sensor\x18\x01 \x01(\r\x12,\n\x04kind\x18\x02 \x01(\x0e\x32\x1e.some.spatial.daemon.FaultKind\"\xb7\x01\n\x05\x46\x61ult\x12<\n\x08rotation\x18\x01 \x01(\x0b\x32(.some.spatial.daemon.RotationModuleFaultH\x00\x12<\n\x08position\x18\x02 \x01(\x0b\x32(.some.spatial.daemon.PositionModuleFaultH\x00\x12\x0e\n\x06\x61\x63tive\x18\x03 \x01(\x08\x12\x18\n\x10timestamp_micros\x18\x04 \x01(\x04\x42\x08\n\x06source\"l\n\x0b\x46\x61ultFilter\x12.\n\x07modules\x18\x01 \x03(\x0e\x32\x1d.some.spatial.daemon.ModuleId\x12-\n\x05kinds\x18\x02 \x03(\x0e\x32\x1e.some.spatial.daemon.FaultKind\";\n\rFaultSnapshot\x12*\n\x06\x66\x61ults\x18\x01 \x03(\x0b\x32\x1a.some.spatial.daemon.Fault\"r\n\x08LogEntry\x12\x0f\n\x07\x63ontent\x18\x01 \x01(\t\x12\x0e\n\x06origin\x18\x02 \x01(\t\x12\x32\n\x08severity\x18\x03 \x01(\x0e\x32 .some.spatial.daemon.LogSeverity\x12\x11\n\ttimestamp\x18\x04 \x01(\t\"C\n\tLogFilter\x12\x36\n\x0cmin_severity\x18\x01 \x01(\x0e\x32 .some.spatial.daemon.LogSeverity*U\n\x08ModuleId\x12\x19\n\x15MODULE_ID_UNSPECIFIED\x10\x00\x12\x16\n\x12MODULE_ID_ROTATION\x10\x01\x12\x16\n\x12MODULE_ID_POSITION\x10\x02*w\n\x10RotationSensorId\x12\"\n\x1eROTATION_SENSOR_ID_UNSPECIFIED\x10\x00\x12\x1e\n\x1aROTATION_SENSOR_ID_TLE493D\x10\x01\x12\x1f\n\x1bROTATION_SENSOR_ID_MLX90393\x10\x02*h\n\tFaultKind\x12\x1a\n\x16\x46\x41ULT_KIND_UNSPECIFIED\x10\x00\x12\"\n\x1e\x46\x41ULT_KIND_SENSOR_OUT_OF_RANGE\x10\x01\x12\x1b\n\x17\x46\x41ULT_KIND_INVALID_DATA\x10\x02*\x86\x01\n\x0bLogSeverity\x12\x16\n\x12LOG_SEVERITY_TRACE\x10\x00\x12\x16\n\x12LOG_SEVERITY_DEBUG\x10\x01\x12\x15\n\x11LOG_SEVERITY_INFO\x10\x02\x12\x18\n\x14LOG_SEVERITY_WARNING\x10\x03\x12\x16\n\x12LOG_SEVERITY_ERROR\x10\x04\x32\xb9\x04\n\x17SpatialControllerDaemon\x12L\n\tWatchLogs\x12\x1e.some.spatial.daemon.LogFilter\x1a\x1d.some.spatial.daemon.LogEntry0\x01\x12@\n\x07LastLog\x12\x16.google.protobuf.Empty\x1a\x1d.some.spatial.daemon.LogEntry\x12J\n\x0cRawRotations\x12\x16.google.protobuf.Empty\x1a .some.spatial.daemon.RawRotation0\x01\x12[\n\x15RotationMagneticField\x12\x16.google.protobuf.Empty\x1a(.some.spatial.daemon.RotationMeasurement0\x01\x12J\n\x0cRawPositions\x12\x16.google.protobuf.Empty\x1a .some.spatial.daemon.RawPosition0\x01\x12M\n\x0bWatchFaults\x12 .some.spatial.daemon.FaultFilter\x1a\x1a.some.spatial.daemon.Fault0\x01\x12J\n\x0c\x41\x63tiveFaults\x12\x16.google.protobuf.Empty\x1a\".some.spatial.daemon.FaultSnapshotb\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
 _builder.BuildTopDescriptorsAndMessages(DESCRIPTOR, 'daemon_pb2', _globals)
 if not _descriptor._USE_C_DESCRIPTORS:
   DESCRIPTOR._loaded_options = None
-  _globals['_LOGSEVERITY']._serialized_start=512
-  _globals['_LOGSEVERITY']._serialized_end=646
+  _globals['_MODULEID']._serialized_start=1077
+  _globals['_MODULEID']._serialized_end=1162
+  _globals['_ROTATIONSENSORID']._serialized_start=1164
+  _globals['_ROTATIONSENSORID']._serialized_end=1283
+  _globals['_FAULTKIND']._serialized_start=1285
+  _globals['_FAULTKIND']._serialized_end=1389
+  _globals['_LOGSEVERITY']._serialized_start=1392
+  _globals['_LOGSEVERITY']._serialized_end=1526
   _globals['_RAWROTATION']._serialized_start=66
   _globals['_RAWROTATION']._serialized_end=124
   _globals['_RAWPOSITION']._serialized_start=126
   _globals['_RAWPOSITION']._serialized_end=184
   _globals['_ROTATIONMEASUREMENT']._serialized_start=187
   _globals['_ROTATIONMEASUREMENT']._serialized_end=324
-  _globals['_LOGENTRY']._serialized_start=326
-  _globals['_LOGENTRY']._serialized_end=440
-  _globals['_LOGFILTER']._serialized_start=442
-  _globals['_LOGFILTER']._serialized_end=509
-  _globals['_SPATIALCONTROLLERDAEMON']._serialized_start=649
-  _globals['_SPATIALCONTROLLERDAEMON']._serialized_end=1063
+  _globals['_ROTATIONMODULEFAULT']._serialized_start=326
+  _globals['_ROTATIONMODULEFAULT']._serialized_end=448
+  _globals['_POSITIONMODULEFAULT']._serialized_start=450
+  _globals['_POSITIONMODULEFAULT']._serialized_end=533
+  _globals['_FAULT']._serialized_start=536
+  _globals['_FAULT']._serialized_end=719
+  _globals['_FAULTFILTER']._serialized_start=721
+  _globals['_FAULTFILTER']._serialized_end=829
+  _globals['_FAULTSNAPSHOT']._serialized_start=831
+  _globals['_FAULTSNAPSHOT']._serialized_end=890
+  _globals['_LOGENTRY']._serialized_start=892
+  _globals['_LOGENTRY']._serialized_end=1006
+  _globals['_LOGFILTER']._serialized_start=1008
+  _globals['_LOGFILTER']._serialized_end=1075
+  _globals['_SPATIALCONTROLLERDAEMON']._serialized_start=1529
+  _globals['_SPATIALCONTROLLERDAEMON']._serialized_end=2098
 # @@protoc_insertion_point(module_scope)

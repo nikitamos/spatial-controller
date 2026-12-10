@@ -37,7 +37,7 @@ pub trait HidReport: IntoBytes + Immutable + KnownLayout {
 }
 pub mod nav {
     use super::HidReport;
-    use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, TryFromBytes, Unaligned};
+    use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
     #[derive(IntoBytes, FromBytes, Immutable, Unaligned, KnownLayout, Clone, Debug)]
     #[repr(C, packed)]
     pub struct Rotation {
@@ -75,13 +75,6 @@ pub mod nav {
         const REPORT_ID: u8 = 4;
     }
 
-    #[derive(IntoBytes, TryFromBytes, Immutable, Unaligned, KnownLayout, Clone, Debug)]
-    #[repr(u8)]
-    pub enum Fault {
-        Position = 0,
-        Rotation = 1,
-    }
-
     #[repr(C, packed)]
     #[derive(IntoBytes, FromBytes, Immutable, Unaligned, KnownLayout, Clone, Debug)]
     pub struct Buttons(pub u32);
@@ -100,6 +93,150 @@ pub struct RotationCalibration {
 #[derive(IntoBytes, FromBytes, Immutable, Unaligned)]
 pub struct PositionCalibration {
     pub z: u8,
+}
+
+/// Vendor-defined fault reporting.
+///
+/// A sensor (or its module) raises a fault when it cannot produce usable data.
+/// The report carries one fault record. The device reports every state change
+/// immediately and repeats active faults once per second as a heartbeat, so a
+/// host that reconnects can rebuild the full state by latching the records.
+pub mod fault {
+    use super::HidReport;
+    use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
+
+    /// Report ID of the vendor-defined fault report.
+    pub const REPORT_ID: u8 = 5;
+
+    macro_rules! wire_enum {
+        (
+            $(#[$meta:meta])*
+            $name:ident { $($(#[$vmeta:meta])* $variant:ident = $value:expr),+ $(,)? }
+        ) => {
+            $(#[$meta])*
+            #[repr(u8)]
+            #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+            pub enum $name {
+                $($(#[$vmeta])* $variant = $value),+
+            }
+
+            impl $name {
+                /// The value used on the wire.
+                pub const fn wire(self) -> u8 {
+                    self as u8
+                }
+            }
+
+            impl TryFrom<u8> for $name {
+                type Error = u8;
+
+                fn try_from(value: u8) -> Result<Self, u8> {
+                    match value {
+                        $($value => Ok(Self::$variant),)+
+                        other => Err(other),
+                    }
+                }
+            }
+        };
+    }
+
+    wire_enum! {
+        /// Module which owns the faulted sensor.
+        Module {
+            /// Orientation module (TLE493D, MLX90393).
+            Rotation = 0,
+            /// Position module (sensors 1..=5).
+            Position = 1,
+        }
+    }
+
+    wire_enum! {
+        /// Sensor of the orientation module.
+        RotationSensor {
+            /// Infineon TLE493D on I2C1.
+            Tle493d = 0,
+            /// Melexis MLX90393 on I2C2.
+            Mlx90393 = 1,
+        }
+    }
+
+    wire_enum! {
+        /// Why a sensor is faulted.
+        Kind {
+            /// No usable sample: the sensor did not answer on its bus, or the
+            /// sample is outside the range the module can represent.
+            OutOfRange = 1,
+            /// The sensor answered with data that failed validation.
+            InvalidData = 2,
+        }
+    }
+
+    wire_enum! {
+        /// Whether the fault was raised or cleared.
+        State {
+            Cleared = 0,
+            Active = 1,
+        }
+    }
+
+    /// Payload of the vendor-defined fault report.
+    ///
+    /// Wire format (after the report ID): `module`, `sensor`, `kind`, `state`.
+    /// All fields are single bytes; see [`Module`], [`RotationSensor`],
+    /// [`Kind`] and [`State`] for the allowed values.
+    ///
+    /// For [`Module::Rotation`] the `sensor` field carries a [`RotationSensor`]
+    /// value; for [`Module::Position`] it carries the position sensor number
+    /// `1..=5`.
+    #[repr(C, packed)]
+    #[derive(
+        IntoBytes, FromBytes, Immutable, Unaligned, KnownLayout, Clone, Copy, Debug, PartialEq, Eq,
+    )]
+    pub struct Fault {
+        pub module: u8,
+        pub sensor: u8,
+        pub kind: u8,
+        pub state: u8,
+    }
+
+    impl HidReport for Fault {
+        const REPORT_ID: u8 = REPORT_ID;
+    }
+
+    impl Fault {
+        /// A fault that has just been raised.
+        pub const fn raised(module: Module, sensor: u8, kind: Kind) -> Self {
+            Self {
+                module: module.wire(),
+                sensor,
+                kind: kind.wire(),
+                state: State::Active.wire(),
+            }
+        }
+
+        /// A fault that has just been cleared. `kind` is the fault that was
+        /// active before, so that the host can report what went away.
+        pub const fn cleared(module: Module, sensor: u8, kind: Kind) -> Self {
+            Self {
+                module: module.wire(),
+                sensor,
+                kind: kind.wire(),
+                state: State::Cleared.wire(),
+            }
+        }
+
+        pub fn module(&self) -> Result<Module, u8> {
+            Module::try_from(self.module)
+        }
+
+        pub fn kind(&self) -> Result<Kind, u8> {
+            Kind::try_from(self.kind)
+        }
+
+        pub fn is_active(&self) -> bool {
+            self.state == State::Active.wire()
+        }
+    }
 }
 
 #[gen_hid_descriptor(
@@ -133,15 +270,6 @@ impl<T: HidReport> From<T> for HidReportPacket<T> {
 }
 
 mod de {
-    macro_rules! max {
-        () => ();
-        ($a: expr, $b: expr $(,)?) => {
-            $a.max($b)
-        };
-        ($a: expr, $($tail: expr),* $(,)?) => {
-            $a.max(max!($($tail,)*))
-        };
-    }
     macro_rules! gen_report_deserializer {
         ($($report:ident),+ $(,)?) => {
             #[derive(Debug)]
@@ -174,8 +302,9 @@ mod de {
         };
     }
 
+    use crate::reports::fault::Fault;
     use crate::reports::nav::*;
-    gen_report_deserializer!(Position, Rotation, Buttons, RawRotationMeasurements);
+    gen_report_deserializer!(Position, Rotation, Buttons, RawRotationMeasurements, Fault);
 }
 
 pub use de::{DeserializedReport, deserialize_report};

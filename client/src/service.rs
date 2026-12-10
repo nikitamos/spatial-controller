@@ -9,7 +9,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use docking::reports::nav::RawRotationMeasurements;
+use docking::reports::fault::{Kind as DockingFaultKind, Module as DockingModule};
 use tokio::{net::UnixListener, sync::broadcast::Receiver};
 use tokio_stream::{
     Stream, StreamExt,
@@ -18,9 +18,10 @@ use tokio_stream::{
 use tonic::{Request, Response, Status, transport::Server};
 
 use crate::{
-    ControllerEventSource, ControllerHandle, daemon,
+    ControllerEventSource, ControllerHandle, FaultEvent, daemon,
     grpc::contracts::{
-        LogEntry, LogFilter, LogSeverity, RawPosition, RawRotation, RotationMeasurement,
+        Fault, FaultFilter, FaultKind, FaultSnapshot, LogEntry, LogFilter, LogSeverity, ModuleId,
+        RawPosition, RawRotation, RotationMeasurement,
         spatial_controller_daemon_server::{
             SpatialControllerDaemon, SpatialControllerDaemonServer,
         },
@@ -64,6 +65,68 @@ impl DaemonState {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
+    }
+}
+
+/// Validated [`FaultFilter`].
+///
+/// The filter is expressed in the wire enums, but matching happens on the
+/// device-side fault representation, so the two are translated once when the
+/// stream is created.
+#[derive(Clone, Debug, Default)]
+struct FaultFilterSpec {
+    modules: Vec<DockingModule>,
+    kinds: Vec<DockingFaultKind>,
+}
+
+impl FaultFilterSpec {
+    fn parse(filter: FaultFilter) -> Result<Self, Status> {
+        let modules = filter
+            .modules
+            .into_iter()
+            .map(|value| match ModuleId::try_from(value) {
+                Ok(ModuleId::Rotation) => Ok(DockingModule::Rotation),
+                Ok(ModuleId::Position) => Ok(DockingModule::Position),
+                Ok(ModuleId::Unspecified) => Err(Status::invalid_argument(
+                    "MODULE_ID_UNSPECIFIED is not a valid filter value",
+                )),
+                Err(_) => Err(Status::invalid_argument(format!(
+                    "unknown module id: {value}"
+                ))),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let kinds = filter
+            .kinds
+            .into_iter()
+            .map(|value| match FaultKind::try_from(value) {
+                Ok(FaultKind::SensorOutOfRange) => Ok(DockingFaultKind::OutOfRange),
+                Ok(FaultKind::InvalidData) => Ok(DockingFaultKind::InvalidData),
+                Ok(FaultKind::Unspecified) => Err(Status::invalid_argument(
+                    "FAULT_KIND_UNSPECIFIED is not a valid filter value",
+                )),
+                Err(_) => Err(Status::invalid_argument(format!(
+                    "unknown fault kind: {value}"
+                ))),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+
+        Ok(Self { modules, kinds })
+    }
+
+    /// Whether a fault transition passes the filter.
+    ///
+    /// A fault whose identifiers the daemon does not understand only passes a
+    /// filter that does not constrain that dimension.
+    fn matches(&self, event: &FaultEvent) -> bool {
+        let module = event.fault.module().ok();
+        let kind = event.fault.kind().ok();
+
+        let module_matches =
+            self.modules.is_empty() || module.is_some_and(|m| self.modules.contains(&m));
+        let kind_matches = self.kinds.is_empty() || kind.is_some_and(|k| self.kinds.contains(&k));
+
+        module_matches && kind_matches
     }
 }
 
@@ -144,6 +207,53 @@ impl<C: ControllerEventSource + Clone> SpatialControllerDaemon for SpatialServic
             daemon::raw_rotation_measurement,
         );
         Ok(Response::new(stream))
+    }
+
+    type WatchFaultsStream = ResponseStream<Fault>;
+
+    async fn watch_faults(
+        &self,
+        request: Request<FaultFilter>,
+    ) -> Result<Response<Self::WatchFaultsStream>, Status> {
+        let filter = FaultFilterSpec::parse(request.into_inner())?;
+
+        // Subscribe before taking the snapshot, otherwise a transition that
+        // happens between the two would be lost. The overlap may deliver a
+        // transition twice; clients can deduplicate by timestamp.
+        let live = self.controller.subscribe_faults();
+        let active = self.controller.active_faults();
+
+        let head_filter = filter.clone();
+        let head = active
+            .into_iter()
+            .filter(move |event| head_filter.matches(event));
+        let head = tokio_stream::iter(head.map(|event| Ok::<_, Status>(daemon::fault(event))));
+        let tail_filter = filter;
+        let tail = BroadcastStream::new(live).filter_map(move |item| match item {
+            Ok(event) => tail_filter
+                .matches(&event)
+                .then(|| Ok(daemon::fault(event))),
+            Err(BroadcastStreamRecvError::Lagged(count)) => {
+                tracing::warn!(count, "some fault reports were lost");
+                Some(Err(Status::data_loss("fault reports lost")))
+            }
+        });
+
+        Ok(Response::new(Box::new(head.chain(tail))))
+    }
+
+    async fn active_faults(
+        &self,
+        _request: Request<()>,
+    ) -> Result<Response<FaultSnapshot>, Status> {
+        let faults = self
+            .controller
+            .active_faults()
+            .into_iter()
+            .map(daemon::fault)
+            .collect();
+
+        Ok(Response::new(FaultSnapshot { faults }))
     }
 }
 

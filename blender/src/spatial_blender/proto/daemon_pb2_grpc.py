@@ -60,6 +60,16 @@ class SpatialControllerDaemonStub:
                 request_serializer=google_dot_protobuf_dot_empty__pb2.Empty.SerializeToString,
                 response_deserializer=daemon__pb2.RawPosition.FromString,
                 _registered_method=True)
+        self.WatchFaults = channel.unary_stream(
+                '/some.spatial.daemon.SpatialControllerDaemon/WatchFaults',
+                request_serializer=daemon__pb2.FaultFilter.SerializeToString,
+                response_deserializer=daemon__pb2.Fault.FromString,
+                _registered_method=True)
+        self.ActiveFaults = channel.unary_unary(
+                '/some.spatial.daemon.SpatialControllerDaemon/ActiveFaults',
+                request_serializer=google_dot_protobuf_dot_empty__pb2.Empty.SerializeToString,
+                response_deserializer=daemon__pb2.FaultSnapshot.FromString,
+                _registered_method=True)
 
 
 class SpatialControllerDaemonServicer:
@@ -95,6 +105,23 @@ class SpatialControllerDaemonServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def WatchFaults(self, request, context):
+        """/ Streams fault state transitions. The faults that are active when the
+        / call starts are sent first (as `active = true`), followed by every
+        / transition as it happens. A client that only needs the current state can
+        / use `ActiveFaults` instead.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def ActiveFaults(self, request, context):
+        """/ Returns the currently active faults without keeping a stream open.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
 
 def add_SpatialControllerDaemonServicer_to_server(servicer, server):
     rpc_method_handlers = {
@@ -122,6 +149,16 @@ def add_SpatialControllerDaemonServicer_to_server(servicer, server):
                     servicer.RawPositions,
                     request_deserializer=google_dot_protobuf_dot_empty__pb2.Empty.FromString,
                     response_serializer=daemon__pb2.RawPosition.SerializeToString,
+            ),
+            'WatchFaults': grpc.unary_stream_rpc_method_handler(
+                    servicer.WatchFaults,
+                    request_deserializer=daemon__pb2.FaultFilter.FromString,
+                    response_serializer=daemon__pb2.Fault.SerializeToString,
+            ),
+            'ActiveFaults': grpc.unary_unary_rpc_method_handler(
+                    servicer.ActiveFaults,
+                    request_deserializer=google_dot_protobuf_dot_empty__pb2.Empty.FromString,
+                    response_serializer=daemon__pb2.FaultSnapshot.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -259,6 +296,60 @@ class SpatialControllerDaemon:
             '/some.spatial.daemon.SpatialControllerDaemon/RawPositions',
             google_dot_protobuf_dot_empty__pb2.Empty.SerializeToString,
             daemon__pb2.RawPosition.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def WatchFaults(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_stream(
+            request,
+            target,
+            '/some.spatial.daemon.SpatialControllerDaemon/WatchFaults',
+            daemon__pb2.FaultFilter.SerializeToString,
+            daemon__pb2.Fault.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def ActiveFaults(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/some.spatial.daemon.SpatialControllerDaemon/ActiveFaults',
+            google_dot_protobuf_dot_empty__pb2.Empty.SerializeToString,
+            daemon__pb2.FaultSnapshot.FromString,
             options,
             channel_credentials,
             insecure,

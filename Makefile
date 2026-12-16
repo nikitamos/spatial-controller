@@ -19,7 +19,7 @@ device-run: ## Build device firmware and flush the device
 	CC=$(DEVICE_CC) CFLAGS="$(DEVICE_CFLAGS)" cargo run $(DEVICE_CARGO_ARGS)
 
 device-attach: ## Attach probe-rs to the connected device
-	probe-rs attach target/thumbv7em-none-eabihf/debug/spatial --chip STM32F411CE
+	probe-rs attach device/target/thumbv7em-none-eabihf/debug/spatial --chip STM32F411CE
 
 HOST_ARGS ?= device/target/thumbv7em-none-eabihf/debug/spatial
 

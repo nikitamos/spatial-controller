@@ -8,7 +8,17 @@ pub mod orientation;
 pub mod status;
 pub mod usb;
 
-pub trait ErrorSink {}
+#[derive(thiserror::Error, Debug)]
+pub enum Error {
+    #[error("I2C error: {0}")]
+    I2cTransport(#[from] embassy_stm32::i2c::Error),
+    #[error("TLE sensor error: {0}")]
+    TleError(#[from] tle493d::Error),
+    #[error("math doesn't math")]
+    Maths,
+}
+
+pub type Result<T, E = Error> = core::result::Result<T, E>;
 
 pub trait StaticStorage {
     const DEFAULT: Self;

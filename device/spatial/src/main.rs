@@ -4,7 +4,7 @@
 use defmt::*;
 use embassy_executor::Spawner;
 use embassy_futures::join::{join, join3};
-use embassy_stm32::exti::{ExtiInput, self};
+use embassy_stm32::exti::{self, ExtiInput};
 use embassy_stm32::gpio::Input;
 use embassy_stm32::i2c::I2c;
 use embassy_stm32::mode::Async;
@@ -12,6 +12,7 @@ use embassy_stm32::time::Hertz;
 use embassy_stm32::{Config, bind_interrupts, i2c, peripherals, usb};
 use embassy_time::{Delay, Timer};
 use embassy_usb::Builder;
+use mlx90393::data::ScaledMeasurements;
 use panic_probe as _;
 
 // use embedded_hal::Pwm;
@@ -28,7 +29,6 @@ bind_interrupts!(struct Irqs {
     OTG_FS => usb::InterruptHandler<peripherals::USB_OTG_FS>;
     EXTI0 => exti::InterruptHandler<embassy_stm32::interrupt::typelevel::EXTI0>;
 });
-
 
 type Driver = embassy_stm32::usb::Driver<'static, peripherals::USB_OTG_FS>;
 type EmbassyI2c =
@@ -72,14 +72,10 @@ async fn main(spawner: Spawner) {
         static VTABLE: I2cInterfaceVTable<EmbassyI2c> = I2cInterfaceVTable::new();
         static mut I2_IFACE: Option<I2cInterface<EmbassyI2c>> = None;
         let i2c = unsafe { I2_IFACE.insert(I2cInterface::new(i2c)) };
-        let mut sensor = Tlx493d::new(
-            W2B6::A0,
-            unsafe { &mut REG_MAP },
-            i2c,
-            &VTABLE,
-        )
-        .unwrap();
-        sensor.set_sensitivity(tle493d::SensitivityType::ShortRange).unwrap();
+        let mut sensor = Tlx493d::new(W2B6::A0, unsafe { &mut REG_MAP }, i2c, &VTABLE).unwrap();
+        sensor
+            .set_sensitivity(tle493d::SensitivityType::ShortRange)
+            .unwrap();
         sensor
     };
 
@@ -89,9 +85,10 @@ async fn main(spawner: Spawner) {
         cfg.frequency = Hertz::khz(100);
         cfg.scl_pullup = false;
         cfg.sda_pullup = false;
+        let mut i2c = I2c::new_blocking(p.I2C2, p.PB10, p.PB9, cfg);
 
         let mut mlx = mlx90393::MLX90393::new(
-            I2c::new_blocking(p.I2C2, p.PB10, p.PB9, cfg),
+            i2c,
             mlx90393::constants::DeviceAddress::A1_1_A0_0,
             Delay,
             true,
@@ -101,7 +98,15 @@ async fn main(spawner: Spawner) {
             None::<Input<'static>>,
         );
         mlx.init_device().unwrap();
-        mlx.set_resolution(3, 3, 3).unwrap();
+        // Match Adafruit sketch:
+        // setGain(MLX90393_GAIN_1X)   -> gain_sel 7 (not 0)
+        // setResolution(*, RES_17)    -> resolution 1
+        // setOversampling(OSR_2)      -> OSR 2
+        // setFilter(FILTER_3)         -> digital filter 3
+        mlx.set_gain(2).unwrap();
+        mlx.set_resolution(1, 1, 1).unwrap();
+        mlx.set_over_sampling(2).unwrap();
+        mlx.set_digital_filter(3).unwrap();
         mlx
     };
 
@@ -189,9 +194,7 @@ fn create_modules(
 ///
 /// Returns the hard-iron offset in millitesla and logs it in a form that can be
 /// pasted into [`spatial::orientation::MLX_HARD_IRON_OFFSET_MT`].
-async fn calibrate_mlx(
-    mlx: &mut spatial::orientation::MlxSensor<EmbassyI2c>,
-) -> glam::Vec3 {
+async fn calibrate_mlx(mlx: &mut spatial::orientation::MlxSensor<EmbassyI2c>) -> glam::Vec3 {
     use glam::Vec3;
 
     const SAMPLES: usize = 200;
@@ -256,10 +259,10 @@ fn make_usb_config() -> embassy_usb::Config<'static> {
 
 // }
 
-async fn i2c_scan(i2c: &mut impl embedded_hal_async::i2c::I2c) {
+async fn i2c_scan(i2c: &mut impl embedded_hal::i2c::I2c) {
     defmt::debug!("Scanning I2C bus...");
     for address in 0x03..0x78 {
-        match i2c.write(address, &[0x00]).await {
+        match i2c.write(address, &[0x00]) {
             Ok(()) => {
                 defmt::debug!("Found device at address: 0x{:02X}", address);
             }

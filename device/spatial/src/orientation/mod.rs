@@ -32,7 +32,8 @@ pub type MlxSensor<I> = mlx90393::MLX90393<I, Delay, Input<'static>>;
 /// sees then — its own offset, PCB/soft-iron bias and Earth's field — is
 /// constant because the sensor is fixed to the lab frame, so subtracting this
 /// vector removes it from the field used for orientation and reporting.
-pub const TLE_HARD_IRON_OFFSET_MT: Vec3 = Vec3::new(0.000000, 0.027829, -0.037819);
+pub const TLE_HARD_IRON_OFFSET_MT: Vec3 = Vec3::new(-0.104198, -0.036746, 0.036746); //Vec3::new(0.000000, 0.027829, -0.037819);
+// Vec3::new(-0.062323, -0.128542, -0.013726)
 
 /// Hard-iron offset of the MLX90393, in millitesla, in the sensor's own frame.
 ///
@@ -41,7 +42,7 @@ pub const TLE_HARD_IRON_OFFSET_MT: Vec3 = Vec3::new(0.000000, 0.027829, -0.03781
 /// here. Everything the sensor sees with the ball absent — its own offset,
 /// PCB/soft-iron bias and Earth's field, all constant because the sensor is
 /// fixed to the lab frame — is removed by subtracting this vector.
-pub const MLX_HARD_IRON_OFFSET_MT: Vec3 = Vec3::new(-0.146334, -0.067464, 0.647432);
+pub const MLX_HARD_IRON_OFFSET_MT: Vec3 = Vec3::new(-0.062323, -0.128542, -0.013726);
 
 pub struct OrientationModule<I: I2c + 'static, M: I2c + 'static> {
     sink: &'static UsbHidSink,
@@ -126,6 +127,16 @@ impl FaultLatch {
     }
 }
 
+/// In current sensor configuration TLE outputs coordinates in a left-handed frame,
+/// with Z axis facing outwards.
+fn rotate_tle(Vec3 { x, y, z }: Vec3) -> Vec3 {
+    Vec3 { x, y, z: -z }
+}
+
+fn rotate_mlx(u: Vec3) -> Vec3 {
+    u
+}
+
 // #[embassy_executor::task]
 async fn fetch_readings<I: I2c + 'static, M: I2c + 'static>(
     sender: &'static UsbHidSink,
@@ -158,7 +169,7 @@ async fn fetch_readings<I: I2c + 'static, M: I2c + 'static>(
                     // prev_raw = f;
                 }
 
-                let b = glam::Vec3::from(field) - TLE_HARD_IRON_OFFSET_MT;
+                let b = rotate_tle(glam::Vec3::from(field)) - TLE_HARD_IRON_OFFSET_MT;
                 tle_fault.update(sender, (!b.is_finite()).then_some(FaultKind::InvalidData));
 
                 if !b.is_finite() {
@@ -227,7 +238,7 @@ fn read_mlx<I: I2c>(
 ) -> Option<Vec3> {
     let mlx_field = match mlx.read_data_by_txyz_params(true, true, true, true) {
         Ok(data) => {
-            let b = Vec3::new(data.x, data.y, data.z) * 1e-3 - mlx_offset;
+            let b = rotate_mlx(Vec3::new(data.x, data.y, data.z) * 1e-3) - mlx_offset;
             defmt::debug!("mlx={} t={}", VecFmt(b), data.t);
             // mlx_fault.update(sender, (!b.is_finite()).then_some(FaultKind::InvalidData));
             b.is_finite().then_some(b)

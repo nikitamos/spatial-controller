@@ -948,8 +948,7 @@ checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
 [[package]]
 name = "mlx90393"
 version = "0.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "33c20df5cefbc5a19b14a18a5643f857c8e14058139457d35c5c1614d3b6aa6b"
+source = "git+https://github.com/nikitamos/mlx90393#2beab2195e8c5146aa246b22ac17f83d7900e622"
 dependencies = [
  "bitfield 0.14.0",
  "embedded-hal 1.0.0",
@@ -1242,6 +1241,7 @@ dependencies = [
  "libm",
  "mlx90393",
  "panic-probe",
+ "thiserror 2.0.21",
  "tle493d",
  "usbd-hid",
  "zerocopy",

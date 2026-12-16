@@ -46,11 +46,12 @@ embassy-usb = { version = "0.6.0", features = [
 ] }
 embassy-futures = "0.1.2"
 tle493d = { version = "0.1.0", path = "../tle493d", features = ["default", "defmt"]}
-mlx90393 = { version = "0.1.2", features = ["sync"] }
+mlx90393 = { git="https://github.com/nikitamos/mlx90393", features = ["sync"] }
 embassy-sync = "0.8.0"
 zerocopy.workspace=true
 usbd-hid.workspace=true
 docking = { version = "0.1.0", path = "../../docking" }
 glam = { version = "0.34.2", default-features = false, features=["libm", "integer-types"] }
 libm = "0.2.16"
+thiserror = { version = "2.0.21", default-features = false }
 # nb = "1.0.0"

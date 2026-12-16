@@ -145,19 +145,7 @@ async fn fetch_readings<I: I2c + 'static, M: I2c + 'static>(
 
         // Second sensor: MLX90393 on I2C2. Same role as the TLE493D, but on a
         // different bus and with the hard-iron offset removed.
-        let mlx_field = match mlx.read_data_by_txyz_params(true, true, true, true) {
-            Ok(data) => {
-                let b = Vec3::new(data.x, data.y, data.z) * 1e-3 - mlx_offset;
-                defmt::debug!("mlx={} t={}", VecFmt(b), data.t);
-                mlx_fault.update(sender, (!b.is_finite()).then_some(FaultKind::InvalidData));
-                b.is_finite().then_some(b)
-            }
-            Err(e) => {
-                defmt::error!("MLX90393 measurement failed: {}", Debug2Format(&e));
-                mlx_fault.update(sender, Some(FaultKind::OutOfRange));
-                None
-            }
-        };
+        let mlx_field = read_mlx(sender, &mut mlx, mlx_offset, &mut mlx_fault);
 
         match sensor.get_magnetic_field_and_temperature() {
             Ok((field, t)) => {
@@ -229,6 +217,28 @@ async fn fetch_readings<I: I2c + 'static, M: I2c + 'static>(
             }
         }
     }
+}
+
+fn read_mlx<I: I2c>(
+    sender: &UsbHidSink,
+    mlx: &mut mlx90393::MLX90393<I, Delay, Input<'_>>,
+    mlx_offset: Vec3,
+    mlx_fault: &mut FaultLatch,
+) -> Option<Vec3> {
+    let mlx_field = match mlx.read_data_by_txyz_params(true, true, true, true) {
+        Ok(data) => {
+            let b = Vec3::new(data.x, data.y, data.z) * 1e-3 - mlx_offset;
+            defmt::debug!("mlx={} t={}", VecFmt(b), data.t);
+            // mlx_fault.update(sender, (!b.is_finite()).then_some(FaultKind::InvalidData));
+            b.is_finite().then_some(b)
+        }
+        Err(e) => {
+            defmt::error!("MLX90393 measurement failed: {}", Debug2Format(&e));
+            // mlx_fault.update(sender, Some(FaultKind::OutOfRange));
+            None
+        }
+    };
+    mlx_field
 }
 
 async fn button_task(mut button: ExtiInput<'_, Async>, notifier: &AtomicBool) {

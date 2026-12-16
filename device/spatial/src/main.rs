@@ -98,12 +98,7 @@ async fn main(spawner: Spawner) {
             None::<Input<'static>>,
         );
         mlx.init_device().unwrap();
-        // Match Adafruit sketch:
-        // setGain(MLX90393_GAIN_1X)   -> gain_sel 7 (not 0)
-        // setResolution(*, RES_17)    -> resolution 1
-        // setOversampling(OSR_2)      -> OSR 2
-        // setFilter(FILTER_3)         -> digital filter 3
-        mlx.set_gain(2).unwrap();
+        mlx.set_gain(0).unwrap();
         mlx.set_resolution(1, 1, 1).unwrap();
         mlx.set_over_sampling(2).unwrap();
         mlx.set_digital_filter(3).unwrap();
@@ -149,16 +144,6 @@ async fn main(spawner: Spawner) {
 
     let button = ExtiInput::new(p.PA0, p.EXTI0, embassy_stm32::gpio::Pull::Up, Irqs);
 
-    // Hold the button while the device boots to (re)measure the MLX90393
-    // hard-iron offset. Do this with the ball removed and the device still:
-    // whatever the sensor reads then is a constant bias made of its own offset,
-    // PCB bias and Earth's field, all fixed in the lab frame.
-    let mlx_offset = if button.is_low() {
-        calibrate_mlx(&mut mlx).await
-    } else {
-        spatial::orientation::MLX_HARD_IRON_OFFSET_MT
-    };
-
     let modules = create_modules(&mut usb_builder, tle, mlx, mlx_offset, button);
 
     let mut dev = usb_builder.build();
@@ -190,57 +175,6 @@ fn create_modules(
     )
 }
 
-/// Average the MLX90393 output with no field source nearby.
-///
-/// Returns the hard-iron offset in millitesla and logs it in a form that can be
-/// pasted into [`spatial::orientation::MLX_HARD_IRON_OFFSET_MT`].
-async fn calibrate_mlx(mlx: &mut spatial::orientation::MlxSensor<EmbassyI2c>) -> glam::Vec3 {
-    use glam::Vec3;
-
-    const SAMPLES: usize = 200;
-
-    defmt::info!("MLX hard-iron calibration: remove the ball, keep the device still");
-    Timer::after_millis(500).await;
-
-    let mut sum = Vec3::ZERO;
-    let mut n: u32 = 0;
-    for _ in 0..SAMPLES {
-        match mlx.read_data_by_txyz_params(true, true, true, true) {
-            Ok(data) => {
-                sum += Vec3::new(data.x, data.y, data.z) * 1e-3;
-                n += 1;
-            }
-            Err(e) => defmt::error!(
-                "MLX90393 read failed during calibration: {}",
-                Debug2Format(&e)
-            ),
-        }
-    }
-
-    if n == 0 {
-        defmt::error!("MLX calibration failed, keeping the stored offset");
-        return spatial::orientation::MLX_HARD_IRON_OFFSET_MT;
-    }
-
-    let offset = sum / n as f32;
-    let offset_ut = offset * 1e3;
-    defmt::info!(
-        "MLX hard-iron offset: {} {} {} mT  ({} {} {} uT)",
-        offset.x,
-        offset.y,
-        offset.z,
-        offset_ut.x,
-        offset_ut.y,
-        offset_ut.z
-    );
-    defmt::info!(
-        "paste into orientation::MLX_HARD_IRON_OFFSET_MT: Vec3::new({}, {}, {})",
-        offset.x,
-        offset.y,
-        offset.z
-    );
-    offset
-}
 
 fn make_usb_config() -> embassy_usb::Config<'static> {
     let mut config = embassy_usb::Config::new(0xc0de, 0xcafe);

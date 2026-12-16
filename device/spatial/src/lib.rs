@@ -1,6 +1,9 @@
 #![no_std]
 
+use core::fmt::{Debug, Display};
+
 use embassy_executor::Spawner;
+use embedded_hal::i2c::I2c;
 
 pub mod encoder;
 pub mod magnetometer;
@@ -9,16 +12,19 @@ pub mod status;
 pub mod usb;
 
 #[derive(thiserror::Error, Debug)]
-pub enum Error {
+pub enum Error<M> {
     #[error("I2C error: {0}")]
     I2cTransport(#[from] embassy_stm32::i2c::Error),
     #[error("TLE sensor error: {0}")]
     TleError(#[from] tle493d::Error),
-    #[error("math doesn't math")]
-    Maths,
+    #[error("MLX sensor error")] // TODO: Require M::Error: Display + Debug
+    MlxError(#[from] mlx90393::error::Error<M>),
+    #[error("Magnetometer reported NaN or INF")]
+    Infinite,
 }
 
-pub type Result<T, E = Error> = core::result::Result<T, E>;
+pub type ResultI2c<T, IE = embassy_stm32::i2c::Error> = core::result::Result<T, Error<IE>>;
+pub type Result<T, E = Error<embassy_stm32::i2c::Error>> = core::result::Result<T, E>;
 
 pub trait StaticStorage {
     const DEFAULT: Self;

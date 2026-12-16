@@ -1,6 +1,6 @@
 use core::any::{Any, type_name};
 
-use docking::reports::{HidReport, HidReportPacket};
+use docking::{constants::USB_POLL_MS, reports::{HidReport, HidReportPacket}};
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel, signal::Signal};
 use embassy_time::Timer;
 use embassy_usb::{
@@ -123,7 +123,7 @@ impl<'b, 'd, D: Driver<'d>> ModuleBuilder for UsbHidProviderBuilder<'b, 'd, D> {
             Config {
                 report_descriptor: &storage.report_descriptor[..self.descriptor_pointer], // TODO
                 request_handler: None,
-                poll_ms: 20,
+                poll_ms: USB_POLL_MS,
                 max_packet_size: INPUT_BUFFER_SIZE.max(OUTPUT_BUFFER_SIZE) as u16,
                 hid_subclass: HidSubclass::No,
                 hid_boot_protocol: HidBootProtocol::None,

@@ -31,15 +31,18 @@ Currently client-side modules works only on Unix.
 
 ### UI Control Panel
 1. C++23-compatible compiler (preferable Clang)
-2. CMake 4.0+
+2. CMake 3.21+
 3. Qt6, including the following modules:
    - Core
+   - Gui
+   - Widgets
+4. Optional, required for live daemon telemetry and the integration test:
    - Grpc
    - Network
    - Protobuf
    - ProtobufWellKnownTypes
    - Test
-4. protoc
+5. protoc (only for the optional Grpc/Protobuf modules)
 
 
 ## Quickstart on Linux

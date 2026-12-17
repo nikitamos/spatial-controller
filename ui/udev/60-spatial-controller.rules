@@ -1,0 +1,11 @@
+# Spatial 6-DoF controller (VID 0xC0DE, PID 0xCAFE).
+#
+# Install into /etc/udev/rules.d/, reload the rules and replug the device:
+#
+#   sudo cp ui/udev/60-spatial-controller.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules
+#   sudo udevadm trigger
+#
+# TAG+="uaccess" grants the locally logged-in user an ACL on the node;
+# GROUP="plugdev" covers systems where the user is in that group.
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="c0de", ATTRS{idProduct}=="cafe", MODE="0660", GROUP="plugdev", TAG+="uaccess"

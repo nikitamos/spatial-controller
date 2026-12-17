@@ -39,8 +39,9 @@ Root `cargo` commands do **not** build the firmware. Use the `Makefile` or pass
   `rustfmt` and `clippy`, and the `thumbv7em-none-eabihf` target).
 - `protoc` for Rust and Python protobuf generation.
 - `uv` for Python.
-- CMake 4+, Ninja, and Qt 6 (Core, Grpc, Network, Protobuf,
-  ProtobufWellKnownTypes, Test) for the UI.
+- CMake 3.21+, Ninja, and Qt 6 (Core, Gui, Widgets). Grpc, Network,
+  Protobuf, ProtobufWellKnownTypes and Test are optional; without them the Qt
+  UI builds in simulator-only mode and the gRPC integration test is skipped.
 - `probe-rs` and a C compiler with ARM headers for firmware.
 
 ## Common commands

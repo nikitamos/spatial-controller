@@ -1,27 +1,71 @@
-# Path to the Rust mock daemon built from the repository root.
-set(SPATIAL_MOCK_DAEMON "${CMAKE_CURRENT_SOURCE_DIR}/../../target/debug/mock_daemon")
+# The simulator test only needs Qt Core, so it is available even when the
+# Grpc/Protobuf modules are missing.
+if(TARGET Qt6::Test)
+    qt_add_executable(tst_simulated_source
+        tst_simulated_source.cpp
+        ../src/simulated_source.cpp
+        ../src/simulated_source.h
+        ../src/telemetry.h
+    )
 
-add_custom_target(spatial_mock_daemon
-    COMMAND cargo build --quiet -p client --bin mock_daemon
-    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../.."
-    COMMENT "Building the Rust mock daemon for integration tests"
-    VERBATIM
-)
+    target_include_directories(tst_simulated_source PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/../src"
+    )
 
-qt_add_executable(tst_spatial_client
-    tst_spatial_client.cpp
-)
+    target_link_libraries(tst_simulated_source PRIVATE
+        Qt6::Core
+        Qt6::Test
+    )
 
-target_compile_definitions(tst_spatial_client PRIVATE
-    SPATIAL_MOCK_DAEMON="${SPATIAL_MOCK_DAEMON}"
-)
+    add_test(NAME simulated_source COMMAND tst_simulated_source)
+    set_tests_properties(simulated_source PROPERTIES TIMEOUT 30)
 
-target_link_libraries(tst_spatial_client PRIVATE
-    Qt6::Test
-    spatial_client
-)
+    # The report parser is platform-independent and does not need hardware.
+    qt_add_executable(tst_hid_report
+        tst_hid_report.cpp
+        ../src/hid_report.cpp
+        ../src/hid_report.h
+    )
 
-add_dependencies(tst_spatial_client spatial_mock_daemon)
+    target_include_directories(tst_hid_report PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/../src"
+    )
 
-add_test(NAME spatial_client COMMAND tst_spatial_client)
-set_tests_properties(spatial_client PROPERTIES TIMEOUT 60)
+    target_link_libraries(tst_hid_report PRIVATE
+        Qt6::Core
+        Qt6::Test
+    )
+
+    add_test(NAME hid_report COMMAND tst_hid_report)
+    set_tests_properties(hid_report PROPERTIES TIMEOUT 30)
+endif()
+
+if(SPATIAL_HAS_GRPC AND TARGET Qt6::Test)
+    # Path to the Rust mock daemon built from the repository root.
+    set(SPATIAL_MOCK_DAEMON "${CMAKE_CURRENT_SOURCE_DIR}/../../target/debug/mock_daemon")
+
+    add_custom_target(spatial_mock_daemon
+        COMMAND cargo build --quiet -p client --bin mock_daemon
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../.."
+        COMMENT "Building the Rust mock daemon for integration tests"
+        VERBATIM
+    )
+
+    qt_add_executable(tst_spatial_client
+        tst_spatial_client.cpp
+    )
+
+    target_compile_definitions(tst_spatial_client PRIVATE
+        SPATIAL_MOCK_DAEMON="${SPATIAL_MOCK_DAEMON}"
+    )
+
+    target_link_libraries(tst_spatial_client PRIVATE
+        Qt6::Test
+        spatial_client
+    )
+
+    add_dependencies(tst_spatial_client spatial_mock_daemon)
+
+    add_test(NAME spatial_client COMMAND tst_spatial_client)
+    set_tests_properties(spatial_client PROPERTIES TIMEOUT 60)
+endif()

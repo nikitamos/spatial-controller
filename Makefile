@@ -1,5 +1,9 @@
 DEVICE_CC ?= /usr/bin/clang
-DEVICE_CFLAGS ?= -I/usr/arm-none-eabi/include/
+# Prefer the include layout of the installed ARM toolchain. Override
+# DEVICE_CFLAGS on the command line if the headers live elsewhere.
+DEVICE_NEWLIB_CFLAGS := $(if $(wildcard /usr/include/newlib/math.h),-I/usr/include/newlib,)
+DEVICE_ARM_CFLAGS := $(if $(wildcard /usr/lib/arm-none-eabi/include/math.h),-I/usr/lib/arm-none-eabi/include,$(if $(wildcard /usr/arm-none-eabi/include/math.h),-I/usr/arm-none-eabi/include,))
+DEVICE_CFLAGS ?= $(DEVICE_NEWLIB_CFLAGS) $(DEVICE_ARM_CFLAGS)
 DEVICE_FEATURES ?=
 DEVICE_FEATURE_ARGS = $(if $(strip $(DEVICE_FEATURES)),--features $(strip $(DEVICE_FEATURES)))
 DEVICE_CARGO_ARGS=\

@@ -64,6 +64,12 @@ pub fn calibration_profile_to_proto(profile: &calibration::Profile) -> Calibrati
         mlx_x: profile.mlx_x,
         mlx_y: profile.mlx_y,
         mlx_z: profile.mlx_z,
+        shift_d1: profile.shift_d1,
+        shift_d2: profile.shift_d2,
+        shift_d3: profile.shift_d3,
+        shift_d4: profile.shift_d4,
+        shift_d5: profile.shift_d5,
+        shift_valid: profile.shift_is_valid(),
     }
 }
 
@@ -76,6 +82,12 @@ pub fn calibration_profile_from_proto(profile: &CalibrationProfile) -> calibrati
         mlx_x: profile.mlx_x,
         mlx_y: profile.mlx_y,
         mlx_z: profile.mlx_z,
+        shift_d1: profile.shift_d1,
+        shift_d2: profile.shift_d2,
+        shift_d3: profile.shift_d3,
+        shift_d4: profile.shift_d4,
+        shift_d5: profile.shift_d5,
+        shift_valid: u8::from(profile.shift_valid),
     }
 }
 

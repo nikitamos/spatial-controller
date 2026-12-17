@@ -127,6 +127,34 @@ message FaultSnapshot {
 }
 
 // ---------------------------------------------------------------------------
+// Position-module health
+// ---------------------------------------------------------------------------
+
+/// Overall health of the five-sensor position module.
+enum PositionSystemState {
+  POSITION_SYSTEM_STATE_UNSPECIFIED = 0;
+  /// Startup: sensors are still being validated.
+  POSITION_SYSTEM_STATE_INIT = 1;
+  /// All sensors are usable.
+  POSITION_SYSTEM_STATE_RUNNING = 2;
+  /// One sensor is unavailable; affected axes are held.
+  POSITION_SYSTEM_STATE_DEGRADED = 3;
+  /// Two or more sensors are unavailable; position is forced to zero.
+  POSITION_SYSTEM_STATE_FAILED = 4;
+}
+
+/// Health of the position module. Sensor masks use bit `i` for Hall sensor
+/// `i` (D1 = bit 0, ..., D5 = bit 4).
+message PositionHealth {
+  PositionSystemState state = 1;
+  uint32 fault_mask = 2;
+  uint32 suspect_mask = 3;
+  uint32 saturated_mask = 4;
+  uint32 sustained_saturation_mask = 5;
+  bool verified = 6;
+}
+
+// ---------------------------------------------------------------------------
 // Calibration
 // ---------------------------------------------------------------------------
 
@@ -177,6 +205,20 @@ message CalibrationProfile {
   float mlx_x = 4;
   float mlx_y = 5;
   float mlx_z = 6;
+
+  // Position-module zero offsets: the quiescent ADC code of each of the five
+  // Hall sensors D1..D5. They are installed in `HallArray` before the X/Y/Z
+  // features are computed.
+  float shift_d1 = 7;
+  float shift_d2 = 8;
+  float shift_d3 = 9;
+  float shift_d4 = 10;
+  float shift_d5 = 11;
+
+  // False when the profile was written by an older daemon that did not know
+  // about the position module. A false value means that the shift offsets are
+  // absent, not that the calibrated offsets are all zero.
+  bool shift_valid = 12;
 }
 
 service SpatialControllerDaemon {
@@ -195,6 +237,10 @@ service SpatialControllerDaemon {
   rpc WatchFaults(FaultFilter) returns (stream Fault);
   /// Returns the currently active faults without keeping a stream open.
   rpc ActiveFaults(google.protobuf.Empty) returns (FaultSnapshot);
+
+  /// Streams position-module health. The current state is sent first when
+  /// available, followed by every update reported by the device.
+  rpc WatchPositionHealth(google.protobuf.Empty) returns (stream PositionHealth);
 
   /// Runs the hard-iron calibration of the orientation module. The call
   /// completes when the device reports that calibration finished. Only one

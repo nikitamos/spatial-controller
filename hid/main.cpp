@@ -39,6 +39,25 @@ enum class usage : std::uint16_t {
   QUATERNION_Y = 0x10,
   QUATERNION_Z = 0x11,
   QUATERNION_W = 0x12,
+  PROFILE_SHIFT_D1 = 0x13,
+  PROFILE_SHIFT_D2 = 0x14,
+  PROFILE_SHIFT_D3 = 0x15,
+  PROFILE_SHIFT_D4 = 0x16,
+  PROFILE_SHIFT_D5 = 0x17,
+  PROFILE_SHIFT_VALID = 0x18,
+  RAW_TLE_X = 0x19,
+  RAW_TLE_Y = 0x1A,
+  RAW_TLE_Z = 0x1B,
+  RAW_MLX_X = 0x1C,
+  RAW_MLX_Y = 0x1D,
+  RAW_MLX_Z = 0x1E,
+  RAW_TIMESTAMP = 0x1F,
+  HEALTH_SYSTEM = 0x20,
+  HEALTH_FAULT_MASK = 0x21,
+  HEALTH_SUSPECT_MASK = 0x22,
+  HEALTH_SATURATED_MASK = 0x23,
+  HEALTH_SUSTAINED_MASK = 0x24,
+  HEALTH_VERIFIED = 0x25,
 };
 } // namespace spatial
 
@@ -59,16 +78,6 @@ constexpr auto physical_full_range = physical_limits(
     std::numeric_limits<Int>::min(), std::numeric_limits<Int>::max());
 
 // clang-format off
-constexpr auto magnetometer = collection::physical(
-    logical_full_range<uint32_t>,
-    usage(sensor::DATA_FIELD_MAGNETIC_FLUX_X_AXIS),
-    usage(sensor::DATA_FIELD_MAGNETIC_FLUX_Y_AXIS),
-    usage(sensor::DATA_FIELD_MAGNETIC_FLUX_Z_AXIS)
-    // report_size(32),
-    // report_count(3),
-    // input::absolute_variable()
-);
-
 // Vendor-defined fault report (input, report ID 5).
 //
 // One record per report: which module raised the fault, which sensor of the
@@ -140,7 +149,9 @@ constexpr auto calibration_finished_report = collection::application(
 
 // Vendor-defined calibration profile upload (output, report ID 8).
 //
-// Six 32-bit floats in millitesla: tle_x, tle_y, tle_z, mlx_x, mlx_y, mlx_z.
+// Six 32-bit orientation offsets in millitesla (tle_x/y/z, mlx_x/y/z), five
+// 32-bit position-module quiescent ADC offsets (shift_d1..d5), and one
+// validity byte.
 constexpr auto profile_upload_report = collection::application(
     usage_page<spatial::page>(),
     report_id(8),
@@ -151,8 +162,18 @@ constexpr auto profile_upload_report = collection::application(
     usage<1>(spatial::usage::PROFILE_MLX_X),
     usage<1>(spatial::usage::PROFILE_MLX_Y),
     usage<1>(spatial::usage::PROFILE_MLX_Z),
+    usage<1>(spatial::usage::PROFILE_SHIFT_D1),
+    usage<1>(spatial::usage::PROFILE_SHIFT_D2),
+    usage<1>(spatial::usage::PROFILE_SHIFT_D3),
+    usage<1>(spatial::usage::PROFILE_SHIFT_D4),
+    usage<1>(spatial::usage::PROFILE_SHIFT_D5),
     report_size(32),
-    report_count(6),
+    report_count(11),
+    output::absolute_variable(),
+    logical_limits(0, 255),
+    usage<1>(spatial::usage::PROFILE_SHIFT_VALID),
+    report_size(8),
+    report_count(1),
     output::absolute_variable());
 
 // Vendor-defined calibration profile request (output, report ID 9).
@@ -169,7 +190,7 @@ constexpr auto profile_request_report = collection::application(
 
 // Vendor-defined calibration profile report (input, report ID 10).
 //
-// Same six 32-bit float fields as the upload report.
+// Same fields as the upload report.
 constexpr auto profile_report = collection::application(
     usage_page<spatial::page>(),
     report_id(10),
@@ -180,8 +201,18 @@ constexpr auto profile_report = collection::application(
     usage<1>(spatial::usage::PROFILE_MLX_X),
     usage<1>(spatial::usage::PROFILE_MLX_Y),
     usage<1>(spatial::usage::PROFILE_MLX_Z),
+    usage<1>(spatial::usage::PROFILE_SHIFT_D1),
+    usage<1>(spatial::usage::PROFILE_SHIFT_D2),
+    usage<1>(spatial::usage::PROFILE_SHIFT_D3),
+    usage<1>(spatial::usage::PROFILE_SHIFT_D4),
+    usage<1>(spatial::usage::PROFILE_SHIFT_D5),
     report_size(32),
-    report_count(6),
+    report_count(11),
+    input::absolute_variable(),
+    logical_limits(0, 255),
+    usage<1>(spatial::usage::PROFILE_SHIFT_VALID),
+    report_size(8),
+    report_count(1),
     input::absolute_variable());
 
 // Vendor-defined device reset request (output, report ID 11).
@@ -195,6 +226,44 @@ constexpr auto device_reset_report = collection::application(
     report_size(8),
     report_count(1),
     output::absolute_variable());
+
+// Vendor-defined position-module health report (input, report ID 12).
+//
+// System state plus four sensor bitmasks (D1 = bit 0 .. D5 = bit 4) and the
+// verification flag. All fields are one byte.
+constexpr auto health_report = collection::application(
+    usage_page<spatial::page>(),
+    report_id(12),
+    logical_limits(0, 3),
+    usage<1>(spatial::usage::HEALTH_SYSTEM),
+    report_size(8),
+    report_count(1),
+    input::absolute_variable(),
+    logical_limits(0, 255),
+    usage<1>(spatial::usage::HEALTH_FAULT_MASK),
+    report_size(8),
+    report_count(1),
+    input::absolute_variable(),
+    logical_limits(0, 255),
+    usage<1>(spatial::usage::HEALTH_SUSPECT_MASK),
+    report_size(8),
+    report_count(1),
+    input::absolute_variable(),
+    logical_limits(0, 255),
+    usage<1>(spatial::usage::HEALTH_SATURATED_MASK),
+    report_size(8),
+    report_count(1),
+    input::absolute_variable(),
+    logical_limits(0, 255),
+    usage<1>(spatial::usage::HEALTH_SUSTAINED_MASK),
+    report_size(8),
+    report_count(1),
+    input::absolute_variable(),
+    logical_limits(0, 1),
+    usage<1>(spatial::usage::HEALTH_VERIFIED),
+    report_size(8),
+    report_count(1),
+    input::absolute_variable());
 
 constexpr auto controller_report_desc = descriptor(
     usage_page<generic_desktop>(),
@@ -239,25 +308,25 @@ constexpr auto controller_report_desc = descriptor(
       report_size(1),
       report_count(32),
       usage_page<button>(),
+      usage_limits(button(1), button(32)),
       input::absolute_variable()
     ),
     collection::application(
-      usage_page<sensor>(),
+      usage_page<spatial::page>(),
       report_id(4),
       logical_full_range<uint32_t>,
-      magnetometer,
-      magnetometer,
-      // usage(sensor::DATA_FIELD_MAGNETIC_FLUX_X_AXIS),
-      // usage(sensor::DATA_FIELD_MAGNETIC_FLUX_Y_AXIS),
-      // usage(sensor::DATA_FIELD_MAGNETIC_FLUX_Z_AXIS),
+      usage<1>(spatial::usage::RAW_TLE_X),
+      usage<1>(spatial::usage::RAW_TLE_Y),
+      usage<1>(spatial::usage::RAW_TLE_Z),
+      usage<1>(spatial::usage::RAW_MLX_X),
+      usage<1>(spatial::usage::RAW_MLX_Y),
+      usage<1>(spatial::usage::RAW_MLX_Z),
       report_size(32),
       report_count(6),
       input::absolute_variable(),
       // Timestamp in microseconds since boot (64-bit).
       logical_full_range<uint32_t>,
-      usage(sensor::DATA_FIELD_TIMESTAMP),
-      unit::second::unit_item(),
-      unit::second::exponent_item(-6),
+      usage<1>(spatial::usage::RAW_TIMESTAMP),
       report_size(64),
       report_count(1),
       input::absolute_variable()
@@ -268,7 +337,8 @@ constexpr auto controller_report_desc = descriptor(
     profile_upload_report,
     profile_request_report,
     profile_report,
-    device_reset_report
+    device_reset_report,
+    health_report
     // collection::application(
     //     usage(generic_desktop::POINTER),
     //     collection::physical(

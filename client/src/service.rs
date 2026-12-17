@@ -31,8 +31,8 @@ use crate::{
     ControllerEventSource, ControllerHandle, FaultEvent, daemon,
     grpc::contracts::{
         CalibrationProfile, CalibrationResult, CalibrationStatus, Fault, FaultFilter, FaultKind,
-        FaultSnapshot, LogEntry, LogFilter, LogSeverity, ModuleId, RawPosition, RawRotation,
-        RotationMeasurement,
+        FaultSnapshot, LogEntry, LogFilter, LogSeverity, ModuleId, PositionHealth, RawPosition,
+        RawRotation, RotationMeasurement,
         spatial_controller_daemon_server::{
             SpatialControllerDaemon, SpatialControllerDaemonServer,
         },
@@ -54,9 +54,11 @@ type ResponseStream<T> =
 #[derive(Clone)]
 pub struct DaemonState {
     last_log: Arc<Mutex<LogEntry>>,
+    logs: broadcast::Sender<LogEntry>,
     calibration_busy: Arc<AtomicBool>,
     /// Overrides `~/.config/spatial-controller/calibration.pb` (used by tests).
     profile_path: Option<Arc<PathBuf>>,
+    calibration_timeout: Duration,
 }
 
 impl Default for DaemonState {
@@ -67,11 +69,15 @@ impl Default for DaemonState {
             severity: LogSeverity::Info as i32,
             timestamp: now_timestamp(),
         };
+        let (logs, _) = broadcast::channel(64);
+        let _ = logs.send(last_log.clone());
 
         Self {
             last_log: Arc::new(Mutex::new(last_log)),
+            logs,
             calibration_busy: Arc::new(AtomicBool::new(false)),
             profile_path: None,
+            calibration_timeout: CALIBRATION_TIMEOUT,
         }
     }
 }
@@ -101,12 +107,40 @@ impl DaemonState {
         }
     }
 
+    /// Override how long calibration may run (used by tests).
+    pub fn with_calibration_timeout(mut self, timeout: Duration) -> Self {
+        self.calibration_timeout = timeout;
+        self
+    }
+
     /// Return the most recent log entry.
     pub fn last_log(&self) -> LogEntry {
         self.last_log
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
+    }
+
+    /// Subscribe to the live daemon log stream.
+    pub fn subscribe_logs(&self) -> broadcast::Receiver<LogEntry> {
+        self.logs.subscribe()
+    }
+
+    /// Publish a daemon log entry to `WatchLogs` subscribers and update
+    /// `LastLog`.
+    pub fn publish_log(&self, severity: LogSeverity, content: impl Into<String>) {
+        let entry = LogEntry {
+            content: content.into(),
+            origin: LOG_ORIGIN.to_owned(),
+            severity: severity as i32,
+            timestamp: now_timestamp(),
+        };
+        *self
+            .last_log
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = entry.clone();
+        // No subscribers is not an error.
+        let _ = self.logs.send(entry);
     }
 
     /// Store or replace the persisted calibration profile.
@@ -255,6 +289,10 @@ impl<C: ControllerEventSource + Clone> SpatialService<C> {
             Ok(profile) => {
                 if let Err(error) = self.state.store_calibration_profile(&profile) {
                     tracing::error!(error = %error, "failed to store calibration profile");
+                    self.state.publish_log(
+                        LogSeverity::Error,
+                        format!("failed to store calibration profile: {error}"),
+                    );
                 }
             }
             Err(status) => {
@@ -263,8 +301,135 @@ impl<C: ControllerEventSource + Clone> SpatialService<C> {
                     detail = %status.message(),
                     "failed to download calibration profile after calibration"
                 );
+                self.state.publish_log(
+                    LogSeverity::Warning,
+                    format!(
+                        "failed to download calibration profile: {}",
+                        status.message()
+                    ),
+                );
             }
         }
+    }
+
+    /// Shared implementation of orientation- and shift-module calibration.
+    async fn calibrate_module(
+        &self,
+        module: calibration::Module,
+    ) -> Result<CalibrationResult, Status> {
+        let guard = self
+            .state
+            .begin_calibration()
+            .ok_or_else(|| Status::already_exists("a calibration is already in progress"))?;
+
+        // Subscribe before asking the device, so a fast completion cannot race
+        // past the receiver.
+        let mut completions = self.controller.subscribe_calibration();
+        let request = match module {
+            calibration::Module::Rotation => self.controller.request_calibration(),
+            calibration::Module::Position => self.controller.request_shift_calibration(),
+        };
+        if let Err(error) = request {
+            self.state.publish_log(
+                LogSeverity::Error,
+                format!("cannot request calibration: {error}"),
+            );
+            return Err(Status::unavailable(format!(
+                "cannot request calibration: {error}"
+            )));
+        }
+
+        let module_name = match module {
+            calibration::Module::Rotation => "orientation",
+            calibration::Module::Position => "shift",
+        };
+        self.state.publish_log(
+            LogSeverity::Info,
+            format!("{module_name} calibration started"),
+        );
+
+        let result = tokio::time::timeout(self.state.calibration_timeout, async {
+            loop {
+                match completions.recv().await {
+                    Ok(report) => {
+                        let report_module = report.module().map_err(|raw| {
+                            Status::internal(format!(
+                                "device reported unknown calibration module {raw}"
+                            ))
+                        })?;
+                        let status = report.status().map_err(|raw| {
+                            Status::internal(format!(
+                                "device reported unknown calibration status {raw}"
+                            ))
+                        })?;
+
+                        // A stale completion for the other module must not
+                        // satisfy this request.
+                        if report_module != module {
+                            tracing::debug!(
+                                ?report_module,
+                                ?module,
+                                "ignoring calibration completion for another module"
+                            );
+                            continue;
+                        }
+
+                        return Ok::<CalibrationResult, Status>(CalibrationResult {
+                            module: match report_module {
+                                calibration::Module::Rotation => ModuleId::Rotation as i32,
+                                calibration::Module::Position => ModuleId::Position as i32,
+                            },
+                            status: match status {
+                                calibration::Status::Success => CalibrationStatus::Success as i32,
+                                calibration::Status::Failed => CalibrationStatus::Failed as i32,
+                            },
+                        });
+                    }
+                    Err(broadcast::error::RecvError::Lagged(count)) => {
+                        tracing::warn!(count, "calibration reports were lost");
+                    }
+                    Err(broadcast::error::RecvError::Closed) => {
+                        return Err(Status::unavailable(
+                            "the controller stopped while calibrating",
+                        ));
+                    }
+                }
+            }
+        })
+        .await;
+
+        let result = match result {
+            Ok(Ok(result)) => Ok(result),
+            Ok(Err(status)) => Err(status),
+            Err(_) => Err(Status::deadline_exceeded(
+                "the device did not finish calibration in time",
+            )),
+        };
+
+        // Every finished calibration refreshes the host's stored profile.
+        if let Ok(result) = &result {
+            let status = if result.status == CalibrationStatus::Success as i32 {
+                "success"
+            } else {
+                "failed"
+            };
+            self.state.publish_log(
+                LogSeverity::Info,
+                format!("{module_name} calibration finished: {status}"),
+            );
+            self.download_and_store_calibration_profile().await;
+        } else if let Err(status) = &result {
+            self.state.publish_log(
+                LogSeverity::Warning,
+                format!(
+                    "{module_name} calibration did not finish: {}",
+                    status.message()
+                ),
+            );
+        }
+
+        drop(guard);
+        result
     }
 }
 
@@ -276,18 +441,29 @@ impl<C: ControllerEventSource + Clone> SpatialControllerDaemon for SpatialServic
         &self,
         request: Request<LogFilter>,
     ) -> Result<Response<Self::WatchLogsStream>, Status> {
-        let _min_severity = LogSeverity::try_from(request.into_inner().min_severity)
+        let min_severity = LogSeverity::try_from(request.into_inner().min_severity)
             .map_err(|_| Status::invalid_argument("unknown log severity"))?;
 
-        // let stream = event_stream(&self.state, move |event| match event {
-        //     Event::Log(entry) => LogSeverity::try_from(entry.severity)
-        //         .ok()
-        //         .filter(|severity| *severity >= min_severity)
-        //         .map(|_| entry),
-        //     _ => None,
-        // });
+        let live = self.state.subscribe_logs();
+        let head = self.state.last_log();
+        let head = (LogSeverity::try_from(head.severity)
+            .ok()
+            .is_some_and(|severity| severity >= min_severity))
+        .then(|| Ok::<_, Status>(head));
+        let tail = BroadcastStream::new(live).filter_map(move |item| match item {
+            Ok(entry) => LogSeverity::try_from(entry.severity)
+                .ok()
+                .filter(|severity| *severity >= min_severity)
+                .map(|_| Ok(entry)),
+            Err(BroadcastStreamRecvError::Lagged(count)) => {
+                tracing::warn!(count, "some log entries were lost");
+                None
+            }
+        });
 
-        Ok(Response::new(Box::new(tokio_stream::empty())))
+        Ok(Response::new(Box::new(
+            tokio_stream::iter(head).chain(tail),
+        )))
     }
 
     async fn last_log(&self, _request: Request<()>) -> Result<Response<LogEntry>, Status> {
@@ -356,7 +532,7 @@ impl<C: ControllerEventSource + Clone> SpatialControllerDaemon for SpatialServic
                 .then(|| Ok(daemon::fault(event))),
             Err(BroadcastStreamRecvError::Lagged(count)) => {
                 tracing::warn!(count, "some fault reports were lost");
-                Some(Err(Status::data_loss("fault reports lost")))
+                None
             }
         });
 
@@ -377,93 +553,43 @@ impl<C: ControllerEventSource + Clone> SpatialControllerDaemon for SpatialServic
         Ok(Response::new(FaultSnapshot { faults }))
     }
 
+    type WatchPositionHealthStream = ResponseStream<PositionHealth>;
+
+    async fn watch_position_health(
+        &self,
+        _request: Request<()>,
+    ) -> Result<Response<Self::WatchPositionHealthStream>, Status> {
+        let live = self.controller.subscribe_position_health();
+        let head = self.controller.position_health().map(Ok::<_, Status>);
+        let tail = BroadcastStream::new(live).filter_map(|item| match item {
+            Ok(health) => Some(Ok(health)),
+            Err(BroadcastStreamRecvError::Lagged(count)) => {
+                tracing::warn!(count, "some position health reports were lost");
+                None
+            }
+        });
+
+        Ok(Response::new(Box::new(
+            tokio_stream::iter(head).chain(tail),
+        )))
+    }
+
     async fn calibrate_orientation_module(
         &self,
         _request: Request<()>,
     ) -> Result<Response<CalibrationResult>, Status> {
-        let guard = self
-            .state
-            .begin_calibration()
-            .ok_or_else(|| Status::already_exists("a calibration is already in progress"))?;
-
-        // Subscribe before asking the device, so a fast completion cannot race
-        // past the receiver.
-        let mut completions = self.controller.subscribe_calibration();
-        self.controller
-            .request_calibration()
-            .map_err(|error| Status::unavailable(format!("cannot request calibration: {error}")))?;
-
-        let result = tokio::time::timeout(CALIBRATION_TIMEOUT, async {
-            loop {
-                match completions.recv().await {
-                    Ok(report) => {
-                        let module = report.module().map_err(|raw| {
-                            Status::internal(format!(
-                                "device reported unknown calibration module {raw}"
-                            ))
-                        })?;
-                        let status = report.status().map_err(|raw| {
-                            Status::internal(format!(
-                                "device reported unknown calibration status {raw}"
-                            ))
-                        })?;
-
-                        return Ok::<CalibrationResult, Status>(CalibrationResult {
-                            module: match module {
-                                calibration::Module::Rotation => ModuleId::Rotation as i32,
-                                calibration::Module::Position => ModuleId::Position as i32,
-                            },
-                            status: match status {
-                                calibration::Status::Success => CalibrationStatus::Success as i32,
-                                calibration::Status::Failed => CalibrationStatus::Failed as i32,
-                            },
-                        });
-                    }
-                    Err(broadcast::error::RecvError::Lagged(count)) => {
-                        tracing::warn!(count, "calibration reports were lost");
-                    }
-                    Err(broadcast::error::RecvError::Closed) => {
-                        return Err(Status::unavailable(
-                            "the controller stopped while calibrating",
-                        ));
-                    }
-                }
-            }
-        })
-        .await;
-
-        // Every finished calibration refreshes the host's stored profile.
-        if result
-            .as_ref()
-            .ok()
-            .and_then(|inner| inner.as_ref().ok())
-            .is_some()
-        {
-            self.download_and_store_calibration_profile().await;
-        }
-
-        drop(guard);
-
-        match result {
-            Ok(Ok(result)) => Ok(Response::new(result)),
-            Ok(Err(status)) => Err(status),
-            Err(_) => Err(Status::deadline_exceeded(
-                "the device did not finish calibration in time",
-            )),
-        }
+        self.calibrate_module(calibration::Module::Rotation)
+            .await
+            .map(Response::new)
     }
 
     async fn calibrate_shift_module(
         &self,
         _request: Request<()>,
     ) -> Result<Response<CalibrationResult>, Status> {
-        // TODO(shift-calibration): no-op stub. Implement the shift/position
-        // module calibration modeled on `calibrate_orientation_module` and
-        // `device/spatial/src/orientation/mod.rs`; see
-        // `SHIFT-CALIBRATION-PROMPT.md` for the full checklist.
-        Err(Status::unimplemented(
-            "shift module calibration is not implemented yet",
-        ))
+        self.calibrate_module(calibration::Module::Position)
+            .await
+            .map(Response::new)
     }
 
     async fn upload_calibration_profile(
@@ -483,6 +609,13 @@ impl<C: ControllerEventSource + Clone> SpatialControllerDaemon for SpatialServic
             .map_err(|error| {
                 Status::unavailable(format!("cannot upload calibration profile: {error}"))
             })?;
+        self.state.publish_log(
+            LogSeverity::Info,
+            format!(
+                "calibration profile uploaded (shift_valid={})",
+                profile.shift_valid
+            ),
+        );
 
         Ok(Response::new(()))
     }
@@ -507,14 +640,15 @@ impl<C: ControllerEventSource + Clone> SpatialService<C> {
     fn wrap_receiver<T: Clone + Send + 'static>(
         recv: Receiver<T>,
     ) -> impl Stream<Item = Result<T, tonic::Status>> + Send + Sync + 'static {
-        BroadcastStream::new(recv).map(|x| {
-            x.map_err(|e| match e {
-                BroadcastStreamRecvError::Lagged(l) => {
-                    // TODO: instrument the stream properly
-                    tracing::warn!(count = l, "some reports were lost");
-                    tonic::Status::data_loss("reports lost")
-                }
-            })
+        // A slow client may lag behind the device's report rate. Dropping that
+        // report is preferable to ending the stream; telemetry keeps flowing
+        // as soon as the receiver catches up.
+        BroadcastStream::new(recv).filter_map(|item| match item {
+            Ok(value) => Some(Ok(value)),
+            Err(BroadcastStreamRecvError::Lagged(count)) => {
+                tracing::warn!(count, "some reports were lost");
+                None
+            }
         })
     }
     fn map_box_receiver<T: Clone + Send + 'static, U: Clone + Send + 'static>(

@@ -6,7 +6,7 @@ use core::{
 };
 // use libm::Float;
 
-use defmt::{Debug2Format, Display2Format};
+use defmt::Display2Format;
 use docking::{
     constants::ORIENTATION_DELAY,
     reports::{
@@ -14,7 +14,7 @@ use docking::{
             CalibrationFinished, Module as CalibrationModule, Status as CalibrationStatus,
         },
         fault::{Fault, Kind as FaultKind, Module as FaultModule, RotationSensor as FaultSensor},
-        nav::{Buttons, RawRotationMeasurements, Rotation},
+        nav::{RawRotationMeasurements, Rotation},
     },
 };
 use embassy_futures::join::join;
@@ -22,12 +22,8 @@ use embassy_stm32::{exti::ExtiInput, gpio::Input, mode::Async};
 use embassy_sync::blocking_mutex::{Mutex as BlockingMutex, raw::CriticalSectionRawMutex};
 use embassy_time::{Delay, Duration, Instant, Timer};
 use embedded_hal::i2c::I2c;
-use glam::{I16Vec3, IVec3, Vec3};
-use tle493d::{
-    Tlx493d,
-    i2c::{I2cInterface, I2cInterfaceVTable},
-    types::SensorType,
-};
+use glam::Vec3;
+use tle493d::Tlx493d;
 
 use crate::{Module, ModuleBuilder, StaticStorage, usb::UsbHidSink};
 
@@ -90,8 +86,6 @@ pub struct OrientationModule<I: I2c + 'static, M: I2c + 'static> {
     mlx: MlxSensor<M>,
     button: ExtiInput<'static, Async>,
 }
-
-type Sensor = tle493d::types::W2B6;
 
 struct VecFmt(pub Vec3);
 
@@ -176,6 +170,17 @@ fn rotate_mlx(u: Vec3) -> Vec3 {
     u
 }
 
+/// Map a sensor read error to the host fault kind.
+///
+/// A transport or driver error means the reading is unavailable; a finite
+/// check failure means the sensor produced confirmed invalid data.
+fn classify_error<M>(error: &crate::Error<M>) -> FaultKind {
+    match error {
+        crate::Error::Infinite => FaultKind::InvalidData,
+        _ => FaultKind::OutOfRange,
+    }
+}
+
 // #[embassy_executor::task]
 async fn fetch_readings<I: I2c + 'static, M: I2c + 'static>(
     sender: &'static UsbHidSink,
@@ -184,7 +189,7 @@ async fn fetch_readings<I: I2c + 'static, M: I2c + 'static>(
 ) {
     let mut prev_angles = Vec3::ZERO;
     let mut prev_smoothed: Vec3 = Vec3::ZERO;
-    let mut prev_raw = I16Vec3::ZERO;
+    let mut have_prev_angles = false;
     let mut send_raw = true;
     let mut tle_fault = FaultLatch::new(FaultSensor::Tle493d);
     let mut mlx_fault = FaultLatch::new(FaultSensor::Mlx90393);
@@ -200,10 +205,11 @@ async fn fetch_readings<I: I2c + 'static, M: I2c + 'static>(
             applied_offsets = offsets;
             prev_angles = Vec3::ZERO;
             prev_smoothed = Vec3::ZERO;
+            have_prev_angles = false;
         }
         let (tle_offset, mlx_offset) = offsets;
 
-        if sender.take_calibration_request() {
+        if sender.take_calibration_request(CalibrationModule::Rotation) {
             defmt::info!("orientation calibration started");
             let status = match calibrate(&mut sensor, &mut mlx).await {
                 Ok((tle, mlx)) => {
@@ -220,29 +226,41 @@ async fn fetch_readings<I: I2c + 'static, M: I2c + 'static>(
                 CalibrationModule::Rotation,
                 status,
             ));
+            sender.finish_calibration(CalibrationModule::Rotation);
             prev_angles = Vec3::ZERO;
             prev_smoothed = Vec3::ZERO;
+            have_prev_angles = false;
             defmt::info!("orientation calibration finished: {}", status.wire());
             continue;
         }
 
         let mlx_field = match read_mlx(&mut mlx, mlx_offset) {
-            Ok(x) => x,
+            Ok(x) => {
+                mlx_fault.update(sender, None);
+                x
+            }
             Err(error) => {
                 defmt::error!("failed to read MLX: {}", Display2Format(&error));
+                mlx_fault.update(sender, Some(classify_error(&error)));
+                prev_smoothed = Vec3::ZERO;
+                have_prev_angles = false;
                 continue;
             }
         };
 
         let b = match read_tle::<_, ()>(&mut sensor, tle_offset) {
-            Ok(x) => x,
+            Ok(x) => {
+                tle_fault.update(sender, None);
+                x
+            }
             Err(error) => {
                 defmt::error!("failed to read TLE: {}", Display2Format(&error));
+                tle_fault.update(sender, Some(classify_error(&error)));
+                prev_smoothed = Vec3::ZERO;
+                have_prev_angles = false;
                 continue;
             }
         };
-
-        // tle_fault.update(sender, (!b.is_finite()).then_some(FaultKind::InvalidData));
 
         if send_raw {
             let now = Instant::now();
@@ -262,6 +280,10 @@ async fn fetch_readings<I: I2c + 'static, M: I2c + 'static>(
         prev_smoothed = f;
 
         if f.length() < 0.5 {
+            // The magnet was removed or the field cancelled out. Do not
+            // integrate the next valid sample from the old angle.
+            prev_smoothed = Vec3::ZERO;
+            have_prev_angles = false;
             continue;
         }
 
@@ -273,9 +295,25 @@ async fn fetch_readings<I: I2c + 'static, M: I2c + 'static>(
 
         // convert to degrees
         let euler = Vec3::new(pitch, yaw, roll) * 180.0 / f32::consts::PI;
-        let d = euler - prev_angles;
         // The report carries whole degrees as relative Euler increments and
         // the absolute orientation as a Hamilton (right-handed) quaternion.
+        // The first valid sample establishes the baseline (delta 0), and the
+        // yaw increment is wrapped across +/-180 degrees.
+        let d = if have_prev_angles {
+            let mut delta = euler - prev_angles;
+            let mut yaw_delta = delta.y % 360.0;
+            if yaw_delta > 180.0 {
+                yaw_delta -= 360.0;
+            } else if yaw_delta <= -180.0 {
+                yaw_delta += 360.0;
+            }
+            delta.y = yaw_delta;
+            delta
+        } else {
+            prev_angles = euler;
+            have_prev_angles = true;
+            Vec3::ZERO
+        };
         // The current rotation is Ry(yaw) * Rx(pitch) (roll is 0).
         let half_yaw = yaw * 0.5;
         let half_pitch = pitch * 0.5;
@@ -293,7 +331,12 @@ async fn fetch_readings<I: I2c + 'static, M: I2c + 'static>(
             qz: -sy * sp,
             qw: cy * cp,
         });
-        prev_angles += step;
+        if have_prev_angles {
+            // The first valid sample already set prev_angles to euler.
+            if d != Vec3::ZERO {
+                prev_angles += step;
+            }
+        }
         if BUTTON_DOWN.load(Relaxed) {
             send_raw = !send_raw;
         }

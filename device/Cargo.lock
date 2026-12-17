@@ -1201,6 +1201,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "shift-core"
+version = "0.1.0"
+dependencies = [
+ "glam",
+]
+
+[[package]]
 name = "shlex"
 version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1241,6 +1248,7 @@ dependencies = [
  "libm",
  "mlx90393",
  "panic-probe",
+ "shift-core",
  "thiserror 2.0.21",
  "tle493d",
  "usbd-hid",

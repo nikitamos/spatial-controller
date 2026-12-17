@@ -5,12 +5,50 @@
 //! +X to the right, +Y away from the user):
 //! 0 = top-left, 1 = top-right, 2 = bottom-left, 3 = bottom-right, 4 = centre.
 
+use core::{
+    cell::RefCell,
+    sync::atomic::{AtomicBool, AtomicU32, Ordering},
+};
+
 use embassy_stm32::{
     adc::{Adc, AnyAdcChannel, SampleTime},
     peripherals::ADC1,
 };
+use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex};
 
-pub const SENSORS: usize = 5;
+/// Default quiescent ADC code of an SS49E at 3.3 V.
+pub const DEFAULT_OFFSET: f32 = 2048.0;
+
+/// Quiescent offsets applied to the five sensors.
+///
+/// The USB OUT handler and the shift task both access this state, so it is
+/// kept behind a critical-section mutex rather than inside `HallArray`.
+static OFFSETS: Mutex<CriticalSectionRawMutex, RefCell<[f32; SENSORS]>> =
+    Mutex::new(RefCell::new([DEFAULT_OFFSET; SENSORS]));
+static OFFSETS_VALID: AtomicBool = AtomicBool::new(false);
+static OFFSETS_GENERATION: AtomicU32 = AtomicU32::new(0);
+
+/// Read the offsets currently applied to the sensor features.
+pub fn offsets() -> [f32; SENSORS] {
+    OFFSETS.lock(|offsets| *offsets.borrow())
+}
+
+/// Whether the offsets came from an explicit shift calibration/profile.
+pub fn offsets_are_valid() -> bool {
+    OFFSETS_VALID.load(Ordering::Acquire)
+}
+
+/// A counter that changes whenever the offsets are replaced.
+pub fn offsets_generation() -> u32 {
+    OFFSETS_GENERATION.load(Ordering::Acquire)
+}
+
+/// Install a calibrated set of quiescent offsets.
+pub fn install_offsets(offsets: [f32; SENSORS]) {
+    OFFSETS.lock(|current| *current.borrow_mut() = offsets);
+    OFFSETS_VALID.store(true, Ordering::Release);
+    OFFSETS_GENERATION.fetch_add(1, Ordering::AcqRel);
+}
 
 const OVERSAMPLING: u32 = 32;
 const SAMPLE_TIME: SampleTime = SampleTime::CYCLES112;
@@ -26,36 +64,22 @@ const SAT_HIGH: u16 = 3200;
 const CONFIRM: u8 = 5;
 
 /// Per-sensor calibration. The sensors are ratiometric, so their quiescent
-/// value is about half of the ADC range.
+/// value is about half of the ADC range. The quiescent offsets are stored
+/// separately in [`OFFSETS`] so they can be updated by the USB profile handler.
 #[derive(Clone, Copy)]
 pub struct HallCalibration {
-    pub offset: [f32; SENSORS],
     pub gain: [f32; SENSORS],
     pub sign: [f32; SENSORS],
 }
 
 impl HallCalibration {
     pub const DEFAULT: Self = Self {
-        offset: [2048.0; SENSORS],
         gain: [1.0; SENSORS],
         sign: [1.0; SENSORS],
     };
 }
 
-pub struct HallFrame {
-    /// Averaged ADC codes.
-    pub raw: [u16; SENSORS],
-    /// Deviation from the quiescent level, in ADC counts.
-    pub field: [f32; SENSORS],
-    /// Electrical fault confirmed by the range check.
-    pub faulted: [bool; SENSORS],
-    /// Reading is outside the sensor's linear range (magnet too close),
-    /// which is not an electrical fault.
-    pub saturated: [bool; SENSORS],
-    /// The sample can be used for the position: not faulted and not
-    /// saturated.
-    pub valid: [bool; SENSORS],
-}
+pub use shift_core::{HallFrame, SENSORS};
 
 pub struct HallArray {
     adc: Adc<'static, ADC1>,
@@ -89,6 +113,7 @@ impl HallArray {
             valid: [true; SENSORS],
         };
 
+        let offsets = offsets();
         for i in 0..SENSORS {
             let mut sum = 0u32;
             for _ in 0..OVERSAMPLING {
@@ -104,7 +129,7 @@ impl HallArray {
             frame.saturated[i] = !(SAT_LOW..=SAT_HIGH).contains(&raw);
             frame.valid[i] = !frame.faulted[i] && !frame.saturated[i];
             if frame.valid[i] {
-                frame.field[i] = c.sign[i] * c.gain[i] * (raw as f32 - c.offset[i]);
+                frame.field[i] = c.sign[i] * c.gain[i] * (raw as f32 - offsets[i]);
             }
         }
 

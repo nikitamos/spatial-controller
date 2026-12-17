@@ -37,8 +37,10 @@ class SpatialClient:
     ) -> None:
         self._owns_channel = channel is None
         if channel is None:
+            if socket_path is None:
+                socket_path = os.environ.get(SOCKET_ENV_VAR) or DEFAULT_SOCKET_PATH
             channel = grpc.insecure_channel(
-                socket_target(socket_path or DEFAULT_SOCKET_PATH),
+                socket_target(socket_path),
                 options=(("grpc.default_authority", "localhost"),),
             )
         self._channel = channel
@@ -86,6 +88,13 @@ class SpatialClient:
 
         return self._stub.RotationMagneticField(empty_pb2.Empty(), timeout=timeout)
 
+    def watch_position_health(
+        self, timeout: float | None = None
+    ) -> Iterator[daemon_pb2.PositionHealth]:
+        """Stream position-module health updates."""
+
+        return self._stub.WatchPositionHealth(empty_pb2.Empty(), timeout=timeout)
+
     def calibrate_orientation_module(
         self, timeout: float = 10.0
     ) -> daemon_pb2.CalibrationResult:
@@ -98,7 +107,7 @@ class SpatialClient:
     def calibrate_shift_module(
         self, timeout: float = 10.0
     ) -> daemon_pb2.CalibrationResult:
-        """Run the shift module calibration (currently an unimplemented stub)."""
+        """Run the shift module calibration and wait for it to finish."""
 
         return self._stub.CalibrateShiftModule(empty_pb2.Empty(), timeout=timeout)
 

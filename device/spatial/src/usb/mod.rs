@@ -1,8 +1,14 @@
-use core::any::type_name;
+use core::{
+    any::type_name,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use docking::{
     constants::USB_POLL_MS,
-    reports::{HidReport, HidReportPacket, calibration},
+    reports::{
+        HidReport, HidReportPacket, calibration,
+        calibration::{CalibrationFinished, Status as CalibrationStatus},
+    },
 };
 use embassy_futures::join::join;
 use embassy_sync::{
@@ -22,15 +28,15 @@ use zerocopy::FromBytes;
 use crate::{
     Module, ModuleBuilder, StaticStorage,
     orientation::{install_orientation_offsets, orientation_offsets},
+    shift::hall::{install_offsets as install_shift_offsets, offsets as shift_offsets, offsets_are_valid as shift_offsets_are_valid},
 };
 
 /// Determines the size of the buffer used by IN endpoints
 /// This corresponds to the maximal descriptor length
 pub const INPUT_BUFFER_SIZE: usize = 48;
 pub const OUTPUT_BUFFER_SIZE: usize = 48;
-pub const REPORT_DESCRIPTOR_SIZE: usize = 512;
+pub const REPORT_DESCRIPTOR_SIZE: usize = 1024;
 type InputBuffer = [u8; INPUT_BUFFER_SIZE];
-type OutputBuffer = [u8; OUTPUT_BUFFER_SIZE];
 
 pub struct UsbHidStorage<'s> {
     // handler: GenericHidRequestHandler,
@@ -44,8 +50,10 @@ impl<'s> StaticStorage for UsbHidStorage<'s> {
         state: State::new(),
         comm: UsbHidSink {
             tx: Channel::new(),
-            rx: Channel::new(),
-            calibration: Signal::new(),
+            calibration_rotation: Signal::new(),
+            calibration_position: Signal::new(),
+            calibration_busy_rotation: AtomicBool::new(false),
+            calibration_busy_position: AtomicBool::new(false),
         },
         report_descriptor: [0; REPORT_DESCRIPTOR_SIZE],
     };
@@ -59,18 +67,23 @@ pub struct UsbHidProvider<'d, D: Driver<'d>, const READ_N: usize, const WRITE_N:
 
 // #[derive(Default)]
 pub struct UsbHidSink {
-    tx: Channel<CriticalSectionRawMutex, (InputBuffer, usize), 8>,
-    rx: Channel<CriticalSectionRawMutex, OutputBuffer, 4>,
-    /// Set when the host sends a calibration request over the OUT endpoint.
-    calibration: Signal<CriticalSectionRawMutex, ()>,
+    tx: Channel<CriticalSectionRawMutex, (InputBuffer, usize), 64>,
+    /// Per-module calibration requests. Orientation and position are separate
+    /// so a request for one module cannot be lost while the other is pending.
+    calibration_rotation: Signal<CriticalSectionRawMutex, ()>,
+    calibration_position: Signal<CriticalSectionRawMutex, ()>,
+    calibration_busy_rotation: AtomicBool,
+    calibration_busy_position: AtomicBool,
 }
 
 impl Default for UsbHidSink {
     fn default() -> Self {
         Self {
             tx: Channel::new(),
-            rx: Channel::new(),
-            calibration: Signal::new(),
+            calibration_rotation: Signal::new(),
+            calibration_position: Signal::new(),
+            calibration_busy_rotation: AtomicBool::new(false),
+            calibration_busy_position: AtomicBool::new(false),
         }
     }
 }
@@ -101,14 +114,48 @@ impl UsbHidSink {
         }
     }
 
-    /// Records a calibration request received from the host.
-    pub fn request_calibration(&self) {
-        self.calibration.signal(());
+    fn busy_flag(&self, module: calibration::Module) -> &AtomicBool {
+        match module {
+            calibration::Module::Rotation => &self.calibration_busy_rotation,
+            calibration::Module::Position => &self.calibration_busy_position,
+        }
     }
 
-    /// Takes the pending calibration request, if the host sent one.
-    pub fn take_calibration_request(&self) -> bool {
-        self.calibration.try_take().is_some()
+    /// Records a calibration request received from the host.
+    ///
+    /// If the module is already calibrating, reports `Failed` immediately
+    /// instead of silently dropping the request or hanging the host.
+    pub fn request_calibration(&self, module: calibration::Module) -> bool {
+        let busy = self.busy_flag(module);
+        if busy
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            self.send(CalibrationFinished::new(
+                module,
+                CalibrationStatus::Failed,
+            ));
+            return false;
+        }
+
+        match module {
+            calibration::Module::Rotation => self.calibration_rotation.signal(()),
+            calibration::Module::Position => self.calibration_position.signal(()),
+        }
+        true
+    }
+
+    /// Takes the pending calibration request for `module`, if any.
+    pub fn take_calibration_request(&self, module: calibration::Module) -> bool {
+        match module {
+            calibration::Module::Rotation => self.calibration_rotation.try_take().is_some(),
+            calibration::Module::Position => self.calibration_position.try_take().is_some(),
+        }
+    }
+
+    /// Releases the busy flag after a calibration run finished.
+    pub fn finish_calibration(&self, module: calibration::Module) {
+        self.busy_flag(module).store(false, Ordering::Release);
     }
 
     async fn recv_from_device(&self) -> (InputBuffer, usize) {
@@ -130,9 +177,8 @@ fn handle_out_report(comm: &'static UsbHidSink, report: &[u8]) {
             };
 
             match request.module() {
-                Ok(calibration::Module::Rotation) => comm.request_calibration(),
-                Ok(calibration::Module::Position) => {
-                    defmt::warn!("calibration of the position module is not supported")
+                Ok(module) => {
+                    comm.request_calibration(module);
                 }
                 Err(raw) => defmt::warn!("unknown calibration module: {}", raw),
             }
@@ -147,7 +193,22 @@ fn handle_out_report(comm: &'static UsbHidSink, report: &[u8]) {
                 Vec3::new(profile.tle_x, profile.tle_y, profile.tle_z),
                 Vec3::new(profile.mlx_x, profile.mlx_y, profile.mlx_z),
             );
-            defmt::info!("calibration profile installed");
+            // A profile written by an older host has no position-module
+            // fields. Keep the current/default offsets instead of treating
+            // the missing zeros as a valid calibration.
+            if profile.shift_is_valid() {
+                install_shift_offsets([
+                    profile.shift_d1,
+                    profile.shift_d2,
+                    profile.shift_d3,
+                    profile.shift_d4,
+                    profile.shift_d5,
+                ]);
+            }
+            defmt::info!(
+                "calibration profile installed (shift valid={})",
+                profile.shift_is_valid()
+            );
         }
         calibration::ProfileRequest::REPORT_ID => {
             if calibration::ProfileRequest::read_from_prefix(payload).is_err() {
@@ -155,6 +216,7 @@ fn handle_out_report(comm: &'static UsbHidSink, report: &[u8]) {
                 return;
             }
             let (tle, mlx) = orientation_offsets();
+            let shift = shift_offsets();
             comm.send(calibration::ProfileReport::from(calibration::Profile {
                 tle_x: tle.x,
                 tle_y: tle.y,
@@ -162,6 +224,12 @@ fn handle_out_report(comm: &'static UsbHidSink, report: &[u8]) {
                 mlx_x: mlx.x,
                 mlx_y: mlx.y,
                 mlx_z: mlx.z,
+                shift_d1: shift[0],
+                shift_d2: shift[1],
+                shift_d3: shift[2],
+                shift_d4: shift[3],
+                shift_d5: shift[4],
+                shift_valid: u8::from(shift_offsets_are_valid()),
             }));
         }
         calibration::ResetRequest::REPORT_ID => {
@@ -180,12 +248,6 @@ impl<'d, D, const READ_N: usize, const WRITE_N: usize> UsbHidProvider<'d, D, REA
 where
     D: Driver<'d>,
 {
-    fn sleep_ms(&self) -> u64 {
-        100
-    }
-    fn poll_ms(&self) -> u64 {
-        100
-    }
     #[inline(always)]
     pub async fn serve(&mut self) -> ! {
         let Self {

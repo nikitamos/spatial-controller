@@ -247,6 +247,80 @@ pub mod fault {
     }
 }
 
+/// Vendor-defined health/status report for the position module.
+///
+/// The position report carries only X/Y/Z. This additive input report tells
+/// the host whether those coordinates are live, held because an axis is
+/// unavailable, or forced to zero because the module failed. Masks use bit
+/// `i` for Hall sensor `i` (D1 = bit 0, ..., D5 = bit 4).
+pub mod health {
+    use super::HidReport;
+    use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
+
+    /// Report ID of the position-module health report.
+    pub const REPORT_ID: u8 = 12;
+
+    wire_enum! {
+        /// Overall health of the position module.
+        SystemState {
+            /// Startup: sensors are still being validated.
+            Init = 0,
+            /// All sensors are usable.
+            Running = 1,
+            /// One sensor is unavailable; affected axes are held.
+            Degraded = 2,
+            /// Two or more sensors are unavailable; position is forced to zero.
+            Failed = 3,
+        }
+    }
+
+    /// Payload of the health report (after the report ID).
+    #[repr(C, packed)]
+    #[derive(
+        IntoBytes, FromBytes, Immutable, Unaligned, KnownLayout, Clone, Copy, Debug, PartialEq, Eq,
+    )]
+    pub struct Health {
+        pub system: u8,
+        pub fault_mask: u8,
+        pub suspect_mask: u8,
+        pub saturated_mask: u8,
+        pub sustained_saturation_mask: u8,
+        pub verified: u8,
+    }
+
+    impl HidReport for Health {
+        const REPORT_ID: u8 = REPORT_ID;
+    }
+
+    impl Health {
+        pub const fn new(
+            system: SystemState,
+            fault_mask: u8,
+            suspect_mask: u8,
+            saturated_mask: u8,
+            sustained_saturation_mask: u8,
+            verified: bool,
+        ) -> Self {
+            Self {
+                system: system.wire(),
+                fault_mask,
+                suspect_mask,
+                saturated_mask,
+                sustained_saturation_mask,
+                verified: if verified { 1 } else { 0 },
+            }
+        }
+
+        pub fn system(&self) -> Result<SystemState, u8> {
+            SystemState::try_from(self.system)
+        }
+
+        pub const fn is_verified(&self) -> bool {
+            self.verified != 0
+        }
+    }
+}
+
 /// Vendor-defined calibration protocol.
 ///
 /// The host starts a calibration by sending [`CalibrationRequest`] on the OUT
@@ -353,8 +427,10 @@ pub mod calibration {
 
     /// Calibration offsets shared by the calibration profile reports.
     ///
-    /// Wire format: six little-endian `f32` values in millitesla:
-    /// `tle_x`, `tle_y`, `tle_z`, `mlx_x`, `mlx_y`, `mlx_z`.
+    /// Wire format: six little-endian `f32` orientation offsets in millitesla
+    /// (`tle_x`, `tle_y`, `tle_z`, `mlx_x`, `mlx_y`, `mlx_z`), followed by
+    /// five little-endian `f32` position-module quiescent ADC offsets
+    /// (`shift_d1`..`shift_d5`) and one validity byte.
     #[repr(C, packed)]
     #[derive(
         IntoBytes, FromBytes, Immutable, Unaligned, KnownLayout, Clone, Copy, Debug, PartialEq,
@@ -366,6 +442,20 @@ pub mod calibration {
         pub mlx_x: f32,
         pub mlx_y: f32,
         pub mlx_z: f32,
+        pub shift_d1: f32,
+        pub shift_d2: f32,
+        pub shift_d3: f32,
+        pub shift_d4: f32,
+        pub shift_d5: f32,
+        /// Non-zero when the position-module fields are calibrated.
+        pub shift_valid: u8,
+    }
+
+    impl Profile {
+        /// Whether the position-module part of the profile is present.
+        pub const fn shift_is_valid(&self) -> bool {
+            self.shift_valid != 0
+        }
     }
 
     /// OUT report that uploads a calibration profile to the device.
@@ -380,6 +470,12 @@ pub mod calibration {
         pub mlx_x: f32,
         pub mlx_y: f32,
         pub mlx_z: f32,
+        pub shift_d1: f32,
+        pub shift_d2: f32,
+        pub shift_d3: f32,
+        pub shift_d4: f32,
+        pub shift_d5: f32,
+        pub shift_valid: u8,
     }
 
     impl HidReport for ProfileUpload {
@@ -395,6 +491,12 @@ pub mod calibration {
                 mlx_x: profile.mlx_x,
                 mlx_y: profile.mlx_y,
                 mlx_z: profile.mlx_z,
+                shift_d1: profile.shift_d1,
+                shift_d2: profile.shift_d2,
+                shift_d3: profile.shift_d3,
+                shift_d4: profile.shift_d4,
+                shift_d5: profile.shift_d5,
+                shift_valid: profile.shift_valid,
             }
         }
     }
@@ -408,6 +510,12 @@ pub mod calibration {
                 mlx_x: self.mlx_x,
                 mlx_y: self.mlx_y,
                 mlx_z: self.mlx_z,
+                shift_d1: self.shift_d1,
+                shift_d2: self.shift_d2,
+                shift_d3: self.shift_d3,
+                shift_d4: self.shift_d4,
+                shift_d5: self.shift_d5,
+                shift_valid: self.shift_valid,
             }
         }
     }
@@ -451,6 +559,12 @@ pub mod calibration {
         pub mlx_x: f32,
         pub mlx_y: f32,
         pub mlx_z: f32,
+        pub shift_d1: f32,
+        pub shift_d2: f32,
+        pub shift_d3: f32,
+        pub shift_d4: f32,
+        pub shift_d5: f32,
+        pub shift_valid: u8,
     }
 
     impl HidReport for ProfileReport {
@@ -466,6 +580,12 @@ pub mod calibration {
                 mlx_x: profile.mlx_x,
                 mlx_y: profile.mlx_y,
                 mlx_z: profile.mlx_z,
+                shift_d1: profile.shift_d1,
+                shift_d2: profile.shift_d2,
+                shift_d3: profile.shift_d3,
+                shift_d4: profile.shift_d4,
+                shift_d5: profile.shift_d5,
+                shift_valid: profile.shift_valid,
             }
         }
     }
@@ -479,6 +599,12 @@ pub mod calibration {
                 mlx_x: self.mlx_x,
                 mlx_y: self.mlx_y,
                 mlx_z: self.mlx_z,
+                shift_d1: self.shift_d1,
+                shift_d2: self.shift_d2,
+                shift_d3: self.shift_d3,
+                shift_d4: self.shift_d4,
+                shift_d5: self.shift_d5,
+                shift_valid: self.shift_valid,
             }
         }
     }
@@ -512,7 +638,7 @@ pub mod calibration {
 }
 
 #[gen_hid_descriptor(
-    (collection=APPLICATION, usage_page=0xFF00, report_id=2) = {
+    (collection=APPLICATION, usage_page=0xFF00, report_id=13) = {
         (usage_page=0xFF00,) = {
             (usage = 0x01,) = {
                 #[item_settings(data,variable)] w=feature
@@ -583,6 +709,7 @@ mod de {
 
     use crate::reports::calibration::{CalibrationFinished, ProfileReport};
     use crate::reports::fault::Fault;
+    use crate::reports::health::Health;
     use crate::reports::nav::*;
     gen_report_deserializer!(
         Position,
@@ -591,7 +718,8 @@ mod de {
         RawRotationMeasurements,
         Fault,
         CalibrationFinished,
-        ProfileReport
+        ProfileReport,
+        Health
     );
 }
 

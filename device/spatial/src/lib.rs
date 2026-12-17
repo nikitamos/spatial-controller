@@ -1,12 +1,9 @@
 #![no_std]
 
-use core::{fmt::{Debug, Display}, marker::PhantomData};
+use core::fmt::Debug;
 
 use embassy_executor::Spawner;
-use embedded_hal::i2c::I2c;
 
-pub mod encoder;
-pub mod magnetometer;
 pub mod orientation;
 pub mod shift;
 pub mod status;

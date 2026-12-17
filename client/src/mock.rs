@@ -24,8 +24,9 @@ use tonic::{Request, Response, Status, transport::Server};
 
 use crate::grpc::contracts::{
     CalibrationProfile, CalibrationResult, CalibrationStatus, Fault, FaultFilter, FaultKind,
-    FaultSnapshot, LogEntry, LogFilter, LogSeverity, ModuleId, PositionModuleFault, Quaternion,
-    RawPosition, RawRotation, RotationMeasurement, RotationModuleFault, RotationSensorId, fault,
+    FaultSnapshot, LogEntry, LogFilter, LogSeverity, ModuleId, PositionHealth, PositionModuleFault,
+    PositionSystemState, Quaternion, RawPosition, RawRotation, RotationMeasurement,
+    RotationModuleFault, RotationSensorId, fault,
     spatial_controller_daemon_server::{SpatialControllerDaemon, SpatialControllerDaemonServer},
 };
 
@@ -49,6 +50,12 @@ fn default_profile() -> CalibrationProfile {
         mlx_x: -0.062323,
         mlx_y: -0.128542,
         mlx_z: -0.013726,
+        shift_d1: 0.0,
+        shift_d2: 0.0,
+        shift_d3: 0.0,
+        shift_d4: 0.0,
+        shift_d5: 0.0,
+        shift_valid: false,
     }
 }
 
@@ -299,6 +306,33 @@ impl SpatialControllerDaemon for MockDaemon {
         Ok(Response::new(FaultSnapshot { faults: Vec::new() }))
     }
 
+    type WatchPositionHealthStream = ResponseStream<PositionHealth>;
+
+    async fn watch_position_health(
+        &self,
+        _request: Request<()>,
+    ) -> Result<Response<Self::WatchPositionHealthStream>, Status> {
+        let (tx, rx) = mpsc::channel(4);
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(1));
+            loop {
+                ticker.tick().await;
+                let health = PositionHealth {
+                    state: PositionSystemState::Running as i32,
+                    fault_mask: 0,
+                    suspect_mask: 0,
+                    saturated_mask: 0,
+                    sustained_saturation_mask: 0,
+                    verified: true,
+                };
+                if tx.send(Ok(health)).await.is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(Response::new(Box::pin(ReceiverStream::new(rx))))
+    }
+
     async fn calibrate_orientation_module(
         &self,
         _request: Request<()>,
@@ -309,7 +343,7 @@ impl SpatialControllerDaemon for MockDaemon {
             .is_err()
         {
             return Err(Status::already_exists(
-                "an orientation module calibration is already in progress",
+                "a calibration is already in progress",
             ));
         }
 
@@ -324,10 +358,10 @@ impl SpatialControllerDaemon for MockDaemon {
         // Simulate the device-side calibration duration.
         tokio::time::sleep(Duration::from_millis(200)).await;
 
-        *self
-            .calibration_profile
+        self.calibration_profile
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(default_profile());
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get_or_insert_with(default_profile);
 
         Ok(Response::new(CalibrationResult {
             module: ModuleId::Rotation as i32,
@@ -339,10 +373,46 @@ impl SpatialControllerDaemon for MockDaemon {
         &self,
         _request: Request<()>,
     ) -> Result<Response<CalibrationResult>, Status> {
-        // No-op stub; see SHIFT-CALIBRATION-PROMPT.md.
-        Err(Status::unimplemented(
-            "shift module calibration is not implemented yet",
-        ))
+        if self
+            .calibration_busy
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Err(Status::already_exists(
+                "a calibration is already in progress",
+            ));
+        }
+
+        struct Guard<'a>(&'a AtomicBool);
+        impl Drop for Guard<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
+            }
+        }
+        let _guard = Guard(&self.calibration_busy);
+
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        let mut profile = (*self
+            .calibration_profile
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()))
+        .unwrap_or_else(default_profile);
+        profile.shift_d1 = 2048.0;
+        profile.shift_d2 = 2047.5;
+        profile.shift_d3 = 2048.5;
+        profile.shift_d4 = 2047.0;
+        profile.shift_d5 = 2048.0;
+        profile.shift_valid = true;
+        *self
+            .calibration_profile
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(profile);
+
+        Ok(Response::new(CalibrationResult {
+            module: ModuleId::Position as i32,
+            status: CalibrationStatus::Success as i32,
+        }))
     }
 
     async fn upload_calibration_profile(

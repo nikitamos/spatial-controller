@@ -90,6 +90,12 @@ def test_upload_download_calibration_profile(mock_socket: str) -> None:
         mlx_x=-4.0,
         mlx_y=5.0,
         mlx_z=-6.0,
+        shift_d1=2048.0,
+        shift_d2=2047.0,
+        shift_d3=2046.0,
+        shift_d4=2045.0,
+        shift_d5=2044.0,
+        shift_valid=True,
     )
     with SpatialClient(mock_socket) as client:
         client.wait_ready()
@@ -99,15 +105,58 @@ def test_upload_download_calibration_profile(mock_socket: str) -> None:
     assert downloaded == profile
 
 
+def test_watch_position_health(mock_socket: str) -> None:
+    with SpatialClient(mock_socket) as client:
+        client.wait_ready()
+        stream = client.watch_position_health()
+        try:
+            health = next(iter(stream))
+        finally:
+            stream.cancel()
+
+    assert health.state == daemon_pb2.POSITION_SYSTEM_STATE_RUNNING
+    assert health.fault_mask == 0
+    assert health.suspect_mask == 0
+    assert health.saturated_mask == 0
+    assert health.sustained_saturation_mask == 0
+    assert health.verified
+
+
 def test_reset_device(mock_socket: str) -> None:
     with SpatialClient(mock_socket) as client:
         client.wait_ready()
         client.reset_device()
 
 
-def test_calibrate_shift_module_is_stub(mock_socket: str) -> None:
+def test_calibrate_shift_module(mock_socket: str) -> None:
     with SpatialClient(mock_socket) as client:
         client.wait_ready()
-        with pytest.raises(grpc.RpcError) as exc_info:
-            client.calibrate_shift_module()
-    assert exc_info.value.code() == grpc.StatusCode.UNIMPLEMENTED
+        result = client.calibrate_shift_module()
+        profile = client.download_calibration_profile()
+
+    assert result.module == daemon_pb2.MODULE_ID_POSITION
+    assert result.status == daemon_pb2.CALIBRATION_STATUS_SUCCESS
+    assert profile.shift_valid
+    assert profile.shift_d1 == 2048.0
+
+
+def test_client_honors_socket_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, str] = {}
+
+    class FakeChannel:
+        def close(self) -> None:
+            pass
+
+        def __getattr__(self, name: str):
+            return lambda *args, **kwargs: None
+
+    def fake_channel(target: str, options: object = None) -> FakeChannel:
+        captured["target"] = target
+        return FakeChannel()
+
+    monkeypatch.setenv("SPATIAL_DAEMON_SOCKET", "from-env")
+    monkeypatch.setattr(grpc, "insecure_channel", fake_channel)
+    with SpatialClient():
+        pass
+
+    assert captured["target"] == "unix-abstract:from-env"

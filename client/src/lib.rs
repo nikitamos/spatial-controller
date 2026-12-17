@@ -17,10 +17,12 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use crate::grpc::contracts::{PositionHealth, PositionSystemState};
 use docking::reports::{
     DeserializedReport, HidReport, HidReportPacket, REPORT_BUFFER_SIZE, calibration,
     deserialize_report,
     fault::{Fault, State as FaultState},
+    health::{Health as HealthReport, SystemState as HealthSystemState},
     nav::{Position, RawRotationMeasurements, Rotation},
 };
 use hidapi::{HidApi, HidDevice, HidError};
@@ -175,6 +177,7 @@ pub fn timestamp_micros() -> u64 {
 #[derive(Debug)]
 enum ControllerCommand {
     CalibrateOrientationModule,
+    CalibrateShiftModule,
     UploadCalibrationProfile(calibration::Profile),
     DownloadCalibrationProfile,
     ResetDevice,
@@ -189,6 +192,8 @@ pub struct ControllerHandle {
     faults: FaultRegistry,
     calibration: broadcast::Sender<calibration::CalibrationFinished>,
     calibration_profile: broadcast::Sender<calibration::Profile>,
+    health: broadcast::Sender<PositionHealth>,
+    last_health: Arc<Mutex<Option<PositionHealth>>>,
     commands: std::sync::mpsc::Sender<ControllerCommand>,
     connected: Arc<AtomicBool>,
 }
@@ -203,8 +208,21 @@ pub trait ControllerEventSource: Send + Sync + 'static {
     fn active_faults(&self) -> Vec<FaultEvent>;
     /// Completion reports of module calibration runs.
     fn subscribe_calibration(&self) -> broadcast::Receiver<calibration::CalibrationFinished>;
+    /// Stream of position-module health updates.
+    fn subscribe_position_health(&self) -> broadcast::Receiver<PositionHealth> {
+        let (_sender, receiver) = broadcast::channel(1);
+        receiver
+    }
+    /// The most recently reported position-module health, if any.
+    fn position_health(&self) -> Option<PositionHealth> {
+        None
+    }
     /// Ask the controller to start an orientation module calibration.
     fn request_calibration(&self) -> Result<(), String>;
+    /// Ask the controller to start a shift/position module calibration.
+    fn request_shift_calibration(&self) -> Result<(), String> {
+        Err("shift calibration is not supported by this controller".to_owned())
+    }
 
     /// Calibration profiles received from the device.
     fn subscribe_calibration_profile(&self) -> broadcast::Receiver<calibration::Profile> {
@@ -247,8 +265,20 @@ impl ControllerEventSource for ControllerHandle {
     fn subscribe_calibration(&self) -> broadcast::Receiver<calibration::CalibrationFinished> {
         self.calibration.subscribe()
     }
+    fn subscribe_position_health(&self) -> broadcast::Receiver<PositionHealth> {
+        self.health.subscribe()
+    }
+    fn position_health(&self) -> Option<PositionHealth> {
+        *self
+            .last_health
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
     fn request_calibration(&self) -> Result<(), String> {
         self.queue_command(ControllerCommand::CalibrateOrientationModule)
+    }
+    fn request_shift_calibration(&self) -> Result<(), String> {
+        self.queue_command(ControllerCommand::CalibrateShiftModule)
     }
     fn subscribe_calibration_profile(&self) -> broadcast::Receiver<calibration::Profile> {
         self.calibration_profile.subscribe()
@@ -283,6 +313,8 @@ pub struct Controller {
     faults: FaultRegistry,
     calibration: broadcast::Sender<calibration::CalibrationFinished>,
     calibration_profile: broadcast::Sender<calibration::Profile>,
+    health: broadcast::Sender<PositionHealth>,
+    last_health: Arc<Mutex<Option<PositionHealth>>>,
     commands: std::sync::mpsc::Receiver<ControllerCommand>,
     connected: Arc<AtomicBool>,
     hidapi: HidApi,
@@ -304,6 +336,8 @@ impl Controller {
         let hidapi = HidApi::new()?;
         let (commands, command_rx) = std::sync::mpsc::channel();
         let connected = Arc::new(AtomicBool::new(false));
+        let health = broadcast::Sender::new(4);
+        let last_health = Arc::new(Mutex::new(None));
         let controller = Self {
             rotation: broadcast::Sender::new(4),
             position: broadcast::Sender::new(4),
@@ -312,6 +346,8 @@ impl Controller {
             faults: FaultRegistry::default(),
             calibration: broadcast::Sender::new(4),
             calibration_profile: broadcast::Sender::new(4),
+            health,
+            last_health,
             commands: command_rx,
             connected: connected.clone(),
             hidapi,
@@ -325,6 +361,8 @@ impl Controller {
             faults: controller.faults.clone(),
             calibration: controller.calibration.clone(),
             calibration_profile: controller.calibration_profile.clone(),
+            health: controller.health.clone(),
+            last_health: controller.last_health.clone(),
             commands,
             connected,
         };
@@ -358,6 +396,11 @@ impl Controller {
                         calibration::Module::Rotation,
                     ));
                 }
+                ControllerCommand::CalibrateShiftModule => {
+                    self.write_report(calibration::CalibrationRequest::new(
+                        calibration::Module::Position,
+                    ));
+                }
                 ControllerCommand::UploadCalibrationProfile(profile) => {
                     self.write_report(calibration::ProfileUpload::from(profile));
                 }
@@ -389,69 +432,102 @@ impl Controller {
 
     #[tracing::instrument(name = "hid_listener", skip(self, interval))]
     fn serve_impl(mut self, interval: Duration) {
+        const MIN_RETRY: Duration = Duration::from_millis(50);
+        const MAX_RETRY: Duration = Duration::from_millis(500);
+        let base_retry = interval.clamp(MIN_RETRY, MAX_RETRY);
+        let mut retry = base_retry;
         loop {
-            let connected = self.try_open();
+            if !self.try_open() {
+                // Polling the USB bus at report rate while no device is
+                // attached burns CPU. Back off to 500 ms; a newly connected
+                // device is still picked up within a second.
+                std::thread::sleep(retry);
+                retry = (retry * 2).min(MAX_RETRY);
+                continue;
+            }
+            retry = base_retry;
+
             self.handle_commands();
-            if connected {
-                match self.try_poll() {
-                    Ok(r) => match r {
-                        // Error can occur if and only if there are no active
-                        // receivers, which is not an error from the domain perspective
-                        DeserializedReport::Position(position) => {
-                            let _ = self.position.send(position);
-                        }
-                        DeserializedReport::Rotation(rotation) => {
-                            let _ = self.rotation.send(rotation);
-                        }
-                        DeserializedReport::RawRotationMeasurements(raw_rotation) => {
-                            tracing::trace!(?raw_rotation);
-                            let _ = self.rot_mes.send(raw_rotation);
-                        }
-                        DeserializedReport::Fault(fault) => {
-                            self.faults.publish(fault);
-                            match (fault.module(), fault.kind()) {
-                                (Ok(module), Ok(kind)) => tracing::warn!(
-                                    ?module,
-                                    sensor = fault.sensor,
-                                    ?kind,
-                                    active = fault.is_active(),
-                                    "device fault"
-                                ),
-                                _ => tracing::warn!(
-                                    module = fault.module,
-                                    sensor = fault.sensor,
-                                    kind = fault.kind,
-                                    state = fault.state,
-                                    "device fault with unknown identifier"
-                                ),
-                            }
-                        }
-                        DeserializedReport::CalibrationFinished(finished) => {
-                            tracing::info!(?finished, "calibration finished");
-                            let _ = self.calibration.send(finished);
-                        }
-                        DeserializedReport::ProfileReport(report) => {
-                            let profile = report.profile();
-                            tracing::info!("calibration profile received from device");
-                            let _ = self.calibration_profile.send(profile);
-                        }
-                        DeserializedReport::Buttons(_buttons) => todo!(),
-                    },
-                    Err(Error::ReportDescriptor) => tracing::error!("invalid report descriptor"),
-                    Err(Error::NoDevice | Error::HidApi(HidError::HidApiError { .. })) => {
-                        // device probably disconnected
-                        tracing::info!("device disconnected");
-                        self.device = None;
-                        // Seems to be excessive (it is already stored in try_open)
-                        self.connected.store(false, Ordering::Release);
-                        self.faults.clear_all();
+            match self.try_poll() {
+                Ok(r) => match r {
+                    // Error can occur if and only if there are no active
+                    // receivers, which is not an error from the domain perspective
+                    DeserializedReport::Position(position) => {
+                        let _ = self.position.send(position);
                     }
-                    Err(Error::HidApi(error)) => {
-                        tracing::error!(error=%error,"device communication failed")
+                    DeserializedReport::Rotation(rotation) => {
+                        let _ = self.rotation.send(rotation);
                     }
+                    DeserializedReport::RawRotationMeasurements(raw_rotation) => {
+                        tracing::trace!(?raw_rotation);
+                        let _ = self.rot_mes.send(raw_rotation);
+                    }
+                    DeserializedReport::Fault(fault) => {
+                        self.faults.publish(fault);
+                        match (fault.module(), fault.kind()) {
+                            (Ok(module), Ok(kind)) => tracing::warn!(
+                                ?module,
+                                sensor = fault.sensor,
+                                ?kind,
+                                active = fault.is_active(),
+                                "device fault"
+                            ),
+                            _ => tracing::warn!(
+                                module = fault.module,
+                                sensor = fault.sensor,
+                                kind = fault.kind,
+                                state = fault.state,
+                                "device fault with unknown identifier"
+                            ),
+                        }
+                    }
+                    DeserializedReport::CalibrationFinished(finished) => {
+                        tracing::info!(?finished, "calibration finished");
+                        let _ = self.calibration.send(finished);
+                    }
+                    DeserializedReport::ProfileReport(report) => {
+                        let profile = report.profile();
+                        tracing::info!("calibration profile received from device");
+                        let _ = self.calibration_profile.send(profile);
+                    }
+                    DeserializedReport::Buttons(buttons) => {
+                        // Bit i corresponds to button i on the device. Logging
+                        // it is enough for the daemon; never panic on a valid
+                        // input report from the firmware.
+                        let bits = buttons.0;
+                        tracing::debug!(bits, "device buttons");
+                    }
+                    DeserializedReport::Health(report) => {
+                        let health = position_health_to_proto(&report);
+                        tracing::debug!(?health, "position module health");
+                        *self
+                            .last_health
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(health);
+                        let _ = self.health.send(health);
+                    }
+                },
+                Err(Error::ReportDescriptor) => {
+                    tracing::error!("invalid report descriptor");
+                    std::thread::sleep(retry);
+                    retry = (retry * 2).min(MAX_RETRY);
+                    self.device = None;
+                }
+                Err(Error::NoDevice | Error::HidApi(HidError::HidApiError { .. })) => {
+                    // device probably disconnected
+                    tracing::info!("device disconnected");
+                    self.device = None;
+                    self.connected.store(false, Ordering::Release);
+                    self.faults.clear_all();
+                    std::thread::sleep(retry);
+                    retry = (retry * 2).min(MAX_RETRY);
+                }
+                Err(Error::HidApi(error)) => {
+                    tracing::error!(error=%error, "device communication failed");
+                    std::thread::sleep(retry);
+                    retry = (retry * 2).min(MAX_RETRY);
                 }
             }
-            std::thread::sleep(interval);
         }
     }
     fn try_open(&mut self) -> bool {
@@ -474,14 +550,31 @@ pub mod grpc {
     }
 }
 
+fn position_health_to_proto(report: &HealthReport) -> PositionHealth {
+    let state = match report.system() {
+        Ok(HealthSystemState::Init) => PositionSystemState::Init,
+        Ok(HealthSystemState::Running) => PositionSystemState::Running,
+        Ok(HealthSystemState::Degraded) => PositionSystemState::Degraded,
+        Ok(HealthSystemState::Failed) => PositionSystemState::Failed,
+        Err(_) => PositionSystemState::Unspecified,
+    };
+    PositionHealth {
+        state: state as i32,
+        fault_mask: report.fault_mask as u32,
+        suspect_mask: report.suspect_mask as u32,
+        saturated_mask: report.saturated_mask as u32,
+        sustained_saturation_mask: report.sustained_saturation_mask as u32,
+        verified: report.is_verified(),
+    }
+}
+
 /// Initializes the [`tracing_subscriber`] from environment
 pub fn init_tracing() {
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::builder()
                 .with_default_directive(LevelFilter::INFO.into())
-                .from_env()
-                .unwrap(),
+                .from_env_lossy(),
         )
         .init();
 }

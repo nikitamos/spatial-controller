@@ -3,7 +3,7 @@
 
 use defmt::*;
 use embassy_executor::Spawner;
-use embassy_futures::join::{join, join3};
+use embassy_futures::join::join;
 use embassy_stm32::adc::{Adc, AdcChannel, AnyAdcChannel};
 use embassy_stm32::exti::{self, ExtiInput};
 use embassy_stm32::gpio::Input;
@@ -11,9 +11,8 @@ use embassy_stm32::i2c::I2c;
 use embassy_stm32::mode::Async;
 use embassy_stm32::time::Hertz;
 use embassy_stm32::{Config, bind_interrupts, i2c, peripherals, usb};
-use embassy_time::{Delay, Timer};
+use embassy_time::Delay;
 use embassy_usb::Builder;
-use mlx90393::data::ScaledMeasurements;
 use panic_probe as _;
 
 // use embedded_hal::Pwm;
@@ -81,13 +80,13 @@ async fn main(spawner: Spawner) {
     let tle = unsafe { init_tle(i2c) };
 
     // ===== MLX90393 on I2C2 (PB10 = SCL, PB9 = SDA) =====
-    let mut orientation_sensors = tle.and_then(move |tle| {
+    let orientation_sensors = tle.and_then(move |tle| {
         let mut cfg = i2c::Config::default();
         cfg.frequency = Hertz::khz(100);
         cfg.scl_pullup = false;
         cfg.sda_pullup = false;
-        let mut i2c = I2c::new_blocking(p.I2C2, p.PB10, p.PB9, cfg);
-        let mut mlx = init_mlx(i2c)?;
+        let i2c = I2c::new_blocking(p.I2C2, p.PB10, p.PB9, cfg);
+        let mlx = init_mlx(i2c)?;
         Ok((tle, mlx))
     });
 
@@ -224,18 +223,3 @@ fn make_usb_config() -> embassy_usb::Config<'static> {
 // fn make_i2c(p: Peripherals) -> impl embedded_hal::i2c::ErrorType {
 
 // }
-
-async fn i2c_scan(i2c: &mut impl embedded_hal::i2c::I2c) {
-    defmt::debug!("Scanning I2C bus...");
-    for address in 0x03..0x78 {
-        match i2c.write(address, &[0x00]) {
-            Ok(()) => {
-                defmt::debug!("Found device at address: 0x{:02X}", address);
-            }
-            Err(e) => {
-                defmt::debug!("No I2C device at 0x{:02X}: {}", address, Debug2Format(&e));
-            }
-        }
-    }
-    defmt::debug!("Scan finished.");
-}

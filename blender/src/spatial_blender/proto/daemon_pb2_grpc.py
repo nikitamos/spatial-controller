@@ -6,7 +6,7 @@ import warnings
 from . import daemon_pb2 as daemon__pb2
 from google.protobuf import empty_pb2 as google_dot_protobuf_dot_empty__pb2
 
-GRPC_GENERATED_VERSION = '1.86.0'
+GRPC_GENERATED_VERSION = '1.86.1'
 GRPC_VERSION = grpc.__version__
 _version_not_supported = False
 
@@ -69,6 +69,11 @@ class SpatialControllerDaemonStub:
                 '/some.spatial.daemon.SpatialControllerDaemon/ActiveFaults',
                 request_serializer=google_dot_protobuf_dot_empty__pb2.Empty.SerializeToString,
                 response_deserializer=daemon__pb2.FaultSnapshot.FromString,
+                _registered_method=True)
+        self.WatchPositionHealth = channel.unary_stream(
+                '/some.spatial.daemon.SpatialControllerDaemon/WatchPositionHealth',
+                request_serializer=google_dot_protobuf_dot_empty__pb2.Empty.SerializeToString,
+                response_deserializer=daemon__pb2.PositionHealth.FromString,
                 _registered_method=True)
         self.CalibrateOrientationModule = channel.unary_unary(
                 '/some.spatial.daemon.SpatialControllerDaemon/CalibrateOrientationModule',
@@ -148,6 +153,14 @@ class SpatialControllerDaemonServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def WatchPositionHealth(self, request, context):
+        """/ Streams position-module health. The current state is sent first when
+        / available, followed by every update reported by the device.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
     def CalibrateOrientationModule(self, request, context):
         """/ Runs the hard-iron calibration of the orientation module. The call
         / completes when the device reports that calibration finished. Only one
@@ -222,6 +235,11 @@ def add_SpatialControllerDaemonServicer_to_server(servicer, server):
                     servicer.ActiveFaults,
                     request_deserializer=google_dot_protobuf_dot_empty__pb2.Empty.FromString,
                     response_serializer=daemon__pb2.FaultSnapshot.SerializeToString,
+            ),
+            'WatchPositionHealth': grpc.unary_stream_rpc_method_handler(
+                    servicer.WatchPositionHealth,
+                    request_deserializer=google_dot_protobuf_dot_empty__pb2.Empty.FromString,
+                    response_serializer=daemon__pb2.PositionHealth.SerializeToString,
             ),
             'CalibrateOrientationModule': grpc.unary_unary_rpc_method_handler(
                     servicer.CalibrateOrientationModule,
@@ -438,6 +456,33 @@ class SpatialControllerDaemon:
             '/some.spatial.daemon.SpatialControllerDaemon/ActiveFaults',
             google_dot_protobuf_dot_empty__pb2.Empty.SerializeToString,
             daemon__pb2.FaultSnapshot.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def WatchPositionHealth(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_stream(
+            request,
+            target,
+            '/some.spatial.daemon.SpatialControllerDaemon/WatchPositionHealth',
+            google_dot_protobuf_dot_empty__pb2.Empty.SerializeToString,
+            daemon__pb2.PositionHealth.FromString,
             options,
             channel_credentials,
             insecure,

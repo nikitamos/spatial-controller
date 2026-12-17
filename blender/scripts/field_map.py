@@ -804,6 +804,94 @@ def cmd_sweep(args: argparse.Namespace) -> int:
             if cancel is not None:
                 cancel()
 
+def cmd_roll_sample(args: argparse.Namespace) -> int:
+    """Record 4 roll samples at each (yaw, pitch) grid point.
+
+    For each (yaw, pitch) in --yaws × --pitches, user places the ball
+    at roll ∈ --rolls (default 0/90/180/270). Each pose is stored with
+    source="roll_sample" and roll_id="roll_y{yaw}_p{pitch}".
+
+    After recording 4 rolls at a grid point, prints "distinguishability"
+    (min pairwise distance between the 4 field vectors, in sigma). If
+    < 10σ, roll is likely undetectable at this (yaw, pitch) — warning.
+    """
+    path = Path(args.file)
+    data = load_map(path) if path.exists() else _new_file()
+    sensors = ALL_SENSORS
+
+    yaws = [float(x) for x in args.yaws.split(",")]
+    pitches = [float(x) for x in args.pitches.split(",")]
+    rolls = [float(x) for x in args.rolls.split(",")]
+
+    with SpatialClient(args.socket) as client:
+        client.wait_ready()
+        for yaw in yaws:
+            for pitch in pitches:
+                roll_id = f"roll_y{yaw:g}_p{pitch:g}"
+                existing = [p for p in data["poses"] if p.get("roll_id") == roll_id]
+
+                print(f"\n=== {roll_id} ===")
+                if existing and not args.force:
+                    print(f"  {len(existing)} samples exist; use --force to overwrite")
+                    continue
+                if existing:
+                    data["poses"] = [p for p in data["poses"] if p.get("roll_id") != roll_id]
+                    print(f"  removed {len(existing)} existing")
+
+                recorded: list[dict] = []
+                for roll in rolls:
+                    print(f"\n  place ball: yaw={yaw:g}, pitch={pitch:g}, roll={roll:g}")
+                    input("  press Enter when ready... ")
+                    print(f"  recording {args.samples} samples...")
+                    try:
+                        means, stds, n, rate = collect(client, args.samples, args.settle)
+                    except KeyboardInterrupt:
+                        print("  skip")
+                        continue
+
+                    pose = {
+                        "index": len(data["poses"]) + 1,
+                        "yaw_deg": yaw,
+                        "pitch_deg": pitch,
+                        "roll_deg": roll,
+                        "n": n,
+                        "rate_hz": round(rate, 2),
+                        "source": "roll_sample",
+                        "roll_id": roll_id,
+                        "sensors": {
+                            name: {
+                                "mean_mt": [round(c, 6) for c in means[name]],
+                                "std_mt": [round(c, 6) for c in stds[name]],
+                                "norm_mt": round(_norm(means[name]), 6),
+                            }
+                            for name in sensors
+                        },
+                        "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                    }
+                    pose["mean_mt"] = pose["sensors"]["mlx"]["mean_mt"]
+                    pose["std_mt"] = pose["sensors"]["mlx"]["std_mt"]
+                    pose["norm_mt"] = pose["sensors"]["mlx"]["norm_mt"]
+
+                    data["poses"].append(pose)
+                    recorded.append(pose)
+                    save_map(path, data)
+                    print(f"  saved: roll={roll:g}")
+
+                # Distinguishability check
+                if len(recorded) >= 2:
+                    sigma = _sensor_noise(recorded + data["poses"][:100], sensors)
+                    min_pair = float("inf")
+                    for i, a in enumerate(recorded):
+                        for b in recorded[i + 1:]:
+                            d = _weighted_distance(
+                                _pose_means(a), _pose_means(b), sensors, sigma
+                            )
+                            min_pair = min(min_pair, d)
+                    print(f"\n  distinguishability: min pairwise = {min_pair:.1f} σ")
+                    if min_pair < 10.0:
+                        print("  warning: roll is barely detectable here — skip this (yaw, pitch) or accept noisy roll")
+    return 0
+
 
 def cmd_anchor(args: argparse.Namespace) -> int:
     """Record 4 pitch anchors (0/90/180/270) per yaw for recalibration.
@@ -1258,6 +1346,33 @@ def _build_parser() -> argparse.ArgumentParser:
     fix_pitch.add_argument("file", nargs="?", default=DEFAULT_FILE)
     _add_sensors(fix_pitch)
     fix_pitch.set_defaults(func=cmd_fix_pitch)
+
+    roll_sample = sub.add_parser(
+        "roll_sample", help="record 4 roll samples per (yaw, pitch) grid point"
+    )
+    roll_sample.add_argument("file", nargs="?", default=DEFAULT_FILE)
+    roll_sample.add_argument(
+        "--yaws",
+        default="0,40,80,120,160,200,240,280,320",
+        help="comma-separated yaw grid (default: every 40 deg)",
+    )
+    roll_sample.add_argument(
+        "--pitches",
+        default="0,90,180,270",
+        help="comma-separated pitch grid (default: 0/90/180/270)",
+    )
+    roll_sample.add_argument(
+        "--rolls",
+        default="0,90,180,270",
+        help="comma-separated roll values to sample (default: 0/90/180/270)",
+    )
+    roll_sample.add_argument("--samples", type=int, default=200)
+    roll_sample.add_argument("--settle", type=float, default=1.0)
+    roll_sample.add_argument(
+        "--force", action="store_true", help="overwrite existing roll samples"
+    )
+    _add_socket(roll_sample)
+    roll_sample.set_defaults(func=cmd_roll_sample)
 
     return parser
 

@@ -16,16 +16,17 @@ fault and calibration reports.
 | ID | Direction | Type | Rust type | Payload |
 | --- | --- | --- | --- | --- |
 | 1 | device → host | input | `nav::Position` | `x`, `y`, `z`: `i16`, raw position counts |
-| 2 | device → host | input | `nav::Rotation` | `rx`, `ry`, `rz`: `i16`, Euler increment since the previous report, degrees; `qx`, `qy`, `qz`, `qw`: `f32`, absolute unit orientation quaternion (Hamilton, right-handed) |
+| 2 | device → host | input | `nav::Rotation` | `rx`, `ry`, `rz`: `i16`, Euler increment since the previous report, degrees (first valid report is zero); `qx`, `qy`, `qz`, `qw`: `f32`, absolute unit orientation quaternion (Hamilton, right-handed) |
 | 3 | device → host | input | `nav::Buttons` | `u32` bit field, one bit per button |
 | 4 | device → host | input | `nav::RawRotationMeasurements` | `tle_x/y/z`, `mlx_x/y/z`: `f32`, magnetic flux in mT; `timestamp_micros`: `u64`, microseconds since boot |
 | 5 | device → host | input | `fault::Fault` | fault record, see below |
 | 6 | host → device | output | `calibration::CalibrationRequest` | `module`: `u8`, starts calibration |
 | 7 | device → host | input | `calibration::CalibrationFinished` | `module`, `status`: `u8`, calibration outcome |
-| 8 | host → device | output | `calibration::ProfileUpload` | `tle_x/y/z`, `mlx_x/y/z`: `f32`, calibration offsets in mT |
+| 8 | host → device | output | `calibration::ProfileUpload` | `tle_x/y/z`, `mlx_x/y/z`: `f32` orientation offsets in mT; `shift_d1`..`shift_d5`: `f32` quiescent Hall ADC offsets; `shift_valid`: `u8` |
 | 9 | host → device | output | `calibration::ProfileRequest` | `reserved`: `u8`, requests the current calibration profile |
-| 10 | device → host | input | `calibration::ProfileReport` | `tle_x/y/z`, `mlx_x/y/z`: `f32`, current calibration offsets in mT |
+| 10 | device → host | input | `calibration::ProfileReport` | same 11 floats and `shift_valid` byte as report 8 |
 | 11 | host → device | output | `calibration::ResetRequest` | `reserved`: `u8`, resets the device |
+| 12 | device → host | input | `health::Health` | `system`, `fault_mask`, `suspect_mask`, `saturated_mask`, `sustained_saturation_mask`, `verified`: `u8` |
 
 All reports fit in the 48-byte report buffers (`INPUT_BUFFER_SIZE` /
 `OUTPUT_BUFFER_SIZE`).
@@ -113,13 +114,34 @@ finishes, it sends report ID `7` on the input endpoint:
 | 2 | status | `0` success, `1` failed |
 
 The daemon waits for the matching `Finished` report before completing the
-`CalibrateOrientationModule` gRPC call and rejects concurrent calls with
-`ALREADY_EXISTS`. The shift/position module is not implemented yet: the OUT
-handler currently logs that `module = 1` is unsupported, and the gRPC
-`CalibrateShiftModule` call is an `UNIMPLEMENTED` stub. See
-[`../SHIFT-CALIBRATION-PROMPT.md`](../SHIFT-CALIBRATION-PROMPT.md) for the
-implementation checklist. The orientation calibration procedure itself lives in
-`device/spatial/src/orientation/mod.rs` (`calibrate`).
+`CalibrateOrientationModule` or `CalibrateShiftModule` gRPC call and rejects
+concurrent calls with `ALREADY_EXISTS`. Shift calibration captures the
+quiescent ADC code of all five Hall sensors (D1–D5); a failed calibration keeps
+the previous offsets. The orientation calibration procedure lives in
+`device/spatial/src/orientation/mod.rs` (`calibrate`), and the position-module
+diagnostics/shift math lives in the host-testable `shift-core` crate.
+
+## Position health report (report ID 12)
+
+The firmware sends a seven-byte input report on vendor usage page `0xFF00`:
+
+| Byte | Field | Meaning |
+| --- | --- | --- |
+| 0 | report ID | `12` |
+| 1 | `system` | `0` init, `1` running, `2` degraded, `3` failed (protocol values; gRPC adds 1) |
+| 2 | `fault_mask` | bit `i` = Hall sensor `i` unavailable/unusable |
+| 3 | `suspect_mask` | bit `i` = sensor had unconfirmed bad frames |
+| 4 | `saturated_mask` | bit `i` = sensor currently reads outside the linear range (full scale) |
+| 5 | `sustained_saturation_mask` | bit `i` = saturation lasted at least five frames |
+| 6 | `verified` | non-zero once array motion has been observed, making stuck-sensor checks meaningful |
+
+The daemon maps electrical/range failures to `SENSOR_OUT_OF_RANGE` and
+diagnostic failures (rough noise or stuck sensor) to `INVALID_DATA`, and exposes
+the current health over the `WatchPositionHealth` stream. Degraded means one
+sensor is unavailable and the affected axes are held; failed means two or more
+sensors are unavailable and the position output is forced to zero. Sustained
+saturation is tracked separately and degrades the affected sensor after five
+frames.
 
 ## Calibration profile and reset reports (report IDs 8–11)
 
@@ -131,16 +153,19 @@ Vendor usage page `0xFF00`, usages `0x07`–`0x0E`:
 | `0x0D` | `PROFILE_REQUEST` |
 | `0x0E` | `DEVICE_RESET` |
 
-- Report `8` (`ProfileUpload`, output) carries six little-endian `f32` offsets
-  in millitesla (`tle_x`, `tle_y`, `tle_z`, `mlx_x`, `mlx_y`, `mlx_z`). The
-  device installs them as the active orientation offsets.
+- Report `8` (`ProfileUpload`, output) carries the six orientation offsets in
+  millitesla, `shift_d1`..`shift_d5` as float quiescent Hall ADC codes, and a
+  `shift_valid` byte (non-zero when the position-module fields are calibrated).
+  The device installs them as the active calibration profile.
 - Report `9` (`ProfileRequest`, output) has a one-byte reserved payload and
   asks the device to send report `10` (`ProfileReport`, input), which carries
-  the same six `f32` fields with the currently active offsets.
+  the same fields with the currently active offsets.
 - Report `11` (`ResetRequest`, output) has a one-byte reserved payload and
   resets the device (the firmware calls `SCB::sys_reset`).
 
 The daemon persists the profile as a serialized protobuf at
 `~/.config/spatial-controller/calibration.pb`. It uploads the stored profile
 automatically when the device connects, and it downloads and stores the
-device's profile after every calibration run.
+device's profile after every calibration run. Profiles written before shift
+calibration have `shift_valid = false`; zeroed/absent shift offsets are only
+accepted after an explicit shift calibration.

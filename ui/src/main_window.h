@@ -49,12 +49,14 @@ private slots:
     void onSourceChanged(int index);
     void onPositionReceived(const PositionSample &sample);
     void onRotationReceived(const RotationSample &sample);
+    void onHealthReceived(const PositionHealthSample &health);
     void onButtonsReceived(quint32 buttons);
     void onLogReceived(const LogLine &line);
     void onConnectionChanged(bool connected, const QString &detail);
     void onError(const QString &message);
     void resetTrail();
     void refreshStatistics();
+    void checkWatchdog();
 
 private:
     void buildUi();
@@ -63,11 +65,15 @@ private:
     QFrame *createCard(const QString &title, const QString &hint);
     void startSource();
     void stopSource();
+    void reconnectSource();
     void setSource(TelemetrySource *source);
     void updateControls();
     [[nodiscard]] SourceMode sourceMode() const;
     void updatePill(bool connected, const QString &detail);
     void appendLog(const LogLine &line);
+    void noteTelemetry();
+    void resetHealthCard();
+    void updateHealthCard(const PositionHealthSample &health);
 
     QString m_socketName;
 
@@ -91,6 +97,12 @@ private:
     QLabel *m_sessionLabel = nullptr;
     QLabel *m_positionValues[3] = {};
     QLabel *m_rotationValues[3] = {};
+    QLabel *m_healthStateLabel = nullptr;
+    QLabel *m_healthFaultLabel = nullptr;
+    QLabel *m_healthSuspectLabel = nullptr;
+    QLabel *m_healthSaturatedLabel = nullptr;
+    QLabel *m_healthSustainedLabel = nullptr;
+    QLabel *m_healthVerifiedLabel = nullptr;
     ValueBar *m_positionBars[3] = {};
     ValueBar *m_rotationBars[3] = {};
 
@@ -98,11 +110,21 @@ private:
     QComboBox *m_logFilter = nullptr;
 
     QTimer *m_statsTimer = nullptr;
+    QTimer *m_watchdogTimer = nullptr;
     QElapsedTimer m_lastSample;
+    QElapsedTimer m_watchdogClock;
     QElapsedTimer m_uptime;
     quint64 m_sampleCount = 0;
     quint64 m_rateCount = 0;
     int m_logThreshold = 0;
 
     TelemetrySource *m_source = nullptr;
+    PositionHealthSample m_lastHealth;
+    QString m_connectionDetail;
+    bool m_hasHealth = false;
+    bool m_connected = false;
+    bool m_hasTelemetry = false;
+    bool m_watchdogArmed = false;
+    bool m_stale = false;
+    bool m_lost = false;
 };

@@ -75,10 +75,14 @@ qt_add_executable(spatial-ui
     src/main_window.h
     src/device_view.cpp
     src/device_view.h
+    src/health.cpp
+    src/health.h
     src/hid_report.cpp
     src/hid_report.h
     src/hid_source.cpp
     src/hid_source.h
+    src/rotation_integrator.cpp
+    src/rotation_integrator.h
     src/sparkline.cpp
     src/sparkline.h
     src/simulated_source.cpp

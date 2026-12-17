@@ -11,8 +11,9 @@
 ///
 /// The widget draws the 2x2 array of Hall sensors plus the central Z sensor,
 /// a magnet puck that moves over them, and the orientation triad reported by
-/// the second module. Incoming samples are smoothed at 60 Hz so motion looks
-/// continuous even though the daemon currently reports at ~12 Hz.
+/// the second module. Incoming samples are smoothed in real time with
+/// exponential smoothing (tau = 40 ms) so timing jitter does not make the
+/// motion jump.
 class DeviceView final : public QWidget
 {
     Q_OBJECT
@@ -23,6 +24,7 @@ public:
     void setTargetPosition(const PositionSample &sample);
     void setTargetRotation(const RotationSample &sample);
     void setOnline(bool online);
+    void setStale(bool stale);
     void clearTrail();
 
     [[nodiscard]] QSize sizeHint() const override { return {760, 560}; }
@@ -47,7 +49,9 @@ private:
 
     QVector<QPointF> m_trail;
     QTimer m_animation;
+    QElapsedTimer m_animationClock;
     QElapsedTimer m_trailClock;
     bool m_hasData = false;
     bool m_online = false;
+    bool m_stale = false;
 };

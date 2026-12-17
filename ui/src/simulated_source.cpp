@@ -42,6 +42,11 @@ void SimulatedTelemetrySource::start()
     emit connectionChanged(true, QStringLiteral("simulated telemetry · 50 Hz"));
     emit logReceived({QStringLiteral("t=0ms"), QStringLiteral("sim"),
                       QStringLiteral("simulated controller ready"), 2});
+
+    PositionHealthSample health;
+    health.state = PositionHealthState::Running;
+    health.verified = true;
+    emit healthReceived(health);
 }
 
 void SimulatedTelemetrySource::stop()
@@ -65,11 +70,11 @@ void SimulatedTelemetrySource::tick()
     position.y = 0.46 * qSin(t * 1.13 + 1.2);
     position.z = 0.42 * qSin(t * 0.47 + 0.4);
 
-    // Orientation follows the velocity roughly, so the triad looks alive.
+    // Absolute orientation in degrees, already wrapped to (-180, 180].
     RotationSample rotation;
-    rotation.x = 0.30 * qSin(t * 0.71 + 0.3); // pitch
-    rotation.y = 0.42 * qSin(t * 0.53);       // roll
-    rotation.z = 0.62 * qSin(t * 0.39 + 0.8); // yaw
+    rotation.x = 28.0 * qSin(t * 0.71 + 0.3); // pitch
+    rotation.y = 36.0 * qSin(t * 0.53);       // yaw
+    rotation.z = 48.0 * qSin(t * 0.39 + 0.8); // roll
 
     emit positionReceived(position);
     emit rotationReceived(rotation);
@@ -80,5 +85,10 @@ void SimulatedTelemetrySource::tick()
         emit logReceived({QStringLiteral("t=%1ms").arg(m_clock.elapsed()),
                           QString::fromLatin1(entry.origin),
                           QString::fromLatin1(entry.content), entry.severity});
+
+        PositionHealthSample health;
+        health.state = PositionHealthState::Running;
+        health.verified = true;
+        emit healthReceived(health);
     }
 }

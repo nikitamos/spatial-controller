@@ -45,6 +45,7 @@ public:
     [[nodiscard]] std::unique_ptr<QGrpcCallReply> resetDevice();
     [[nodiscard]] std::unique_ptr<QGrpcServerStream> watchLogs(
         LogSeverity minSeverity = LogSeverity::LOG_SEVERITY_TRACE);
+    [[nodiscard]] std::unique_ptr<QGrpcServerStream> watchPositionHealth();
     [[nodiscard]] std::unique_ptr<QGrpcServerStream> rawRotations();
     [[nodiscard]] std::unique_ptr<QGrpcServerStream> rawPositions();
 

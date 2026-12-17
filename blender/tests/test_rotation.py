@@ -53,10 +53,10 @@ def test_rotation_stream_receives_samples(mock_socket: str) -> None:
     assert not stream.connected
 
     dx, dy, dz = accumulator.take()
-    # The mock daemon sends step, 2*step, 3*step for every message.
-    assert dx > 0
-    assert dy == pytest.approx(dx * 2)
-    assert dz == pytest.approx(dx * 3)
+    # The mock sends a zero delta first, then +1 degree around Z per message.
+    assert dx == pytest.approx(0)
+    assert dz == pytest.approx(0)
+    assert dy == pytest.approx(stream.samples - 1)
 
 
 def test_rotation_stream_reports_missing_daemon() -> None:

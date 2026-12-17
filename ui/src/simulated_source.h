@@ -22,6 +22,7 @@ public:
     void stop() override;
 
     [[nodiscard]] QString displayName() const override;
+    [[nodiscard]] int expectedPeriodMs() const override { return 20; }
 
 private slots:
     void tick();

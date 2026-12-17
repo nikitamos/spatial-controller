@@ -1,9 +1,9 @@
 # Spatial visualizer (Qt 6 prototype)
 
 Prototype control panel for the Spatial 6-DoF controller. It consumes daemon
-telemetry (`RawPositions`, `RawRotations`, `WatchLogs`), reads the device
-directly over USB HID, or falls back to a simulator, and renders the device
-state in a single window.
+telemetry (`RawPositions`, `RawRotations`, `WatchLogs`,
+`WatchPositionHealth`), reads the device directly over USB HID, or falls back
+to a simulator, and renders the device state in a single window.
 
 ![Visualizer prototype](docs/visualizer.png)
 
@@ -14,21 +14,29 @@ state in a single window.
   fading motion trail, and the orientation triad reported by the orientation
   module.
 - **Connection** — transport and endpoint (abstract socket, `/dev/hidrawN`, or
-  `in-process`), state pill and a short diagnostic line. The client reconnects
-  automatically after a daemon restart or a USB disconnect.
+  `in-process`), state pill and a short diagnostic line. A telemetry watchdog
+  marks data **STALE** after `max(3 × report period, 300 ms)` and **LOST**
+  after `max(10 × report period, 1500 ms)`, dims the last scene, and reconnects
+  the source. gRPC streams reconnect independently; a normal stream completion
+  only reopens that stream.
 - **Position** — normalized X/Y/Z values with centre-origin bars. Full scale
   corresponds to the firmware's `i16` range (32767 counts).
-- **Orientation** — raw `RX/RY/RZ` values converted to an approximate
-  ±180° scale. The exact convention belongs to the orientation module; the UI
-  only needs relative changes.
+- **Orientation** — absolute `RX/RY/RZ` Euler angles displayed in degrees
+  (±180°). The sources integrate the firmware's relative degree increments and
+  wrap each angle to `(-180, 180]`.
+- **Position health** — module state (`INIT`/`RUNNING`/`DEGRADED`/`FAILED`),
+  fault/suspect/saturated/sustained-saturation sensor masks (`D1 = bit 0` …
+  `D5 = bit 4`) and the `verified` flag. Streamed from `WatchPositionHealth` in
+  daemon mode and from HID report 12 in direct USB mode.
 - **Telemetry** — button bitfield (direct HID only), report rate, sample count,
   time since the last report and session uptime.
 - **Log dock** — `WatchLogs` stream when connected to the daemon, or transport
   events and button changes in direct HID mode, with severity colours and a
   level filter (hidden by default, toggled with the **Logs** button).
 
-Motion is smoothed at 60 Hz in the view, so the low daemon report rate
-(currently ~12 Hz) does not make the puck jump.
+Motion is smoothed with elapsed-time exponential smoothing
+(`alpha = 1 - exp(-dt / 40 ms)`) and shortest-path angle interpolation, so
+timing jitter or an irregular daemon report rate does not make the puck jump.
 
 ## Design of the visualization
 
@@ -63,24 +71,33 @@ USB HID ────────┼─> TelemetrySource ──> MainWindow ─�
 simulator ──────┘
 ```
 
-- `telemetry.h` — `PositionSample`, `RotationSample`, `LogLine` and the
-  `TelemetrySource` interface. Samples are normalized to `[-1, 1]` by the
-  source, so widgets never deal with wire formats.
-- `grpc_source.{h,cpp}` — wraps `SpatialClient`; subscribes to the three
-  streams and reconnects on failure. Compiled only when Qt Grpc/Protobuf are
+- `telemetry.h` — `PositionSample`, `RotationSample` (absolute Euler degrees),
+  `PositionHealthSample`, `LogLine` and the `TelemetrySource` interface
+  (including `expectedPeriodMs()` for the watchdog). Position samples are
+  normalized to `[-1, 1]` by the source, so widgets never deal with wire
+  formats.
+- `grpc_source.{h,cpp}` — wraps `SpatialClient`; subscribes to `RawPositions`,
+  `RawRotations`, `WatchLogs` and `WatchPositionHealth`; integrates rotation
+  deltas into degrees and reconnects each stream independently (normal stream
+  completion reopens only that stream). Compiled only when Qt Grpc/Protobuf are
   available.
 - `hid_source.{h,cpp}` — direct USB HID transport over Linux `hidraw`; matches
   VID/PID and the Multi-Axis Controller usage, reads reports with
-  `QSocketNotifier`, coalesces 1 kHz samples to ~60 Hz and re-scans after a
-  disconnect.
-- `hid_report.{h,cpp}` — platform-independent parser for report IDs 1–3, unit
-  tested without hardware.
-- `simulated_source.{h,cpp}` — deterministic Lissajous motion and a scripted
-  log stream for hardware-free work.
-- `device_view.{h,cpp}` — the isometric scene.
+  `QSocketNotifier`, integrates rotation deltas, forwards health reports,
+  coalesces 1 kHz samples to ~60 Hz and re-scans after a disconnect.
+- `hid_report.{h,cpp}` — platform-independent parser for position report 1,
+  23-byte rotation report 2, buttons report 3 and health report 12, unit tested
+  without hardware.
+- `rotation_integrator.{h,cpp}` — degree wrapping to `(-180, 180]` and relative
+  delta accumulation with reset.
+- `health.{h,cpp}` — health state labels/colours and sensor-mask formatting.
+- `simulated_source.{h,cpp}` — deterministic Lissajous motion, healthy
+  position-health samples and a scripted log stream for hardware-free work.
+- `device_view.{h,cpp}` — the isometric scene, orientation triad and stale
+  dimming.
 - `sparkline.{h,cpp}` — rolling X/Y/Z trend.
-- `main_window.{h,cpp}` — layout, cards, toolbar, log dock and source
-  lifecycle.
+- `main_window.{h,cpp}` — layout, cards, toolbar, log dock, source lifecycle,
+  health card and telemetry watchdog.
 
 ## Build and run
 
@@ -131,8 +148,9 @@ Multi-Axis Controller usage, and parses the firmware reports from
 | Report ID | Payload | UI use |
 | --- | --- | --- |
 | 1 | `i16 x, y, z` (little-endian) | position |
-| 2 | `i16 rx, ry, rz` (little-endian) | orientation |
+| 2 | `i16 rx, ry, rz` (little-endian degree deltas) + `f32 qx, qy, qz, qw` (absolute quaternion) | orientation (deltas integrated; quaternion validated by parser) |
 | 3 | `u32` button bitfield | **Buttons** field |
+| 12 | `u8 system, fault_mask, suspect_mask, saturated_mask, sustained_saturation_mask, verified` | **POSITION HEALTH** card |
 
 The device reports at ~1 kHz; the source coalesces to ~60 Hz before updating
 the widgets. It re-scans every second, so plugging the device in after start
@@ -173,21 +191,19 @@ Grpc and Protobuf modules (for example the Qt online installer) and configure;
 CMake prints `building the visualizer without the gRPC daemon transport` when
 they are missing. Direct HID and Demo modes are always available.
 
-## Next step: faults and calibration in the UI
+## Next step: faults and calibration controls in the UI
 
-The daemon contract on `master` now exposes sensor faults through `WatchFaults`
-(states transitions, with the active set sent first) and `ActiveFaults`
-(snapshot), including faulted module/sensor identifiers and fault kinds
-(out of range, invalid data). It also exposes `CalibrateOrientationModule`,
-`CalibrateShiftModule`, calibration-profile upload/download and device reset;
-`SpatialClient` already wraps these RPCs.
+The daemon contract exposes sensor faults (`WatchFaults`/`ActiveFaults`),
+position health (`WatchPositionHealth`, already rendered by the health card),
+calibration RPCs (`CalibrateOrientationModule`, `CalibrateShiftModule`),
+calibration-profile upload/download and device reset; `SpatialClient` wraps
+these RPCs.
 
-The visualizer does not consume them yet. The natural integration is:
+Still not consumed by the visualizer:
 
-- subscribe to faults and feed `DeviceView::drawSensors()` so S1–S5 and the
-  TLE/MLX sensors reflect real state (for example cyan = OK, amber = faulted
-  suspect, red = active fault) instead of static colours;
-- show the active fault summary in the Telemetry card;
+- subscribe to `WatchFaults` and colour the sensor overlays from active faults
+  (for example cyan = OK, amber = faulted suspect, red = active fault);
+- show a detailed active-fault summary beyond the position-health masks;
 - add calibration/profile controls that call the existing client wrappers.
 
 The shift module still computes a richer health model than the contract
@@ -201,9 +217,8 @@ exposes, so extended masks can be added later without changing this flow.
   follows the branch architecture (daemon → gRPC → Qt) and additionally offers
   a direct `hidraw` source for machines without the Qt Grpc modules.
 - The daemon contract does not expose the button bitfield yet, so buttons only
-  appear in direct HID mode. Faults and calibration/profile RPCs are part of
-  `daemon.proto` now, but the visualizer does not render or call them yet.
-- Calibration is implemented over gRPC, but the UI does not offer calibration
-  controls yet.
+  appear in direct HID mode. Position health and faults are in `daemon.proto`;
+  the health card consumes position health, while `WatchFaults` and the
+  calibration/profile RPCs are not rendered or called by the UI yet.
 - The log dock is hidden by default to keep the control panel compact; the
   **Logs** button and **View → Daemon log** action toggle it.

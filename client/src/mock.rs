@@ -152,18 +152,27 @@ impl SpatialControllerDaemon for MockDaemon {
         let (tx, rx) = mpsc::channel(32);
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(Duration::from_millis(20));
-            let mut step = 0_i32;
+            let mut first = true;
+            let mut yaw_degrees = 0_i32;
 
             loop {
                 ticker.tick().await;
-                step = step.wrapping_add(1);
+                // First valid sample has zero delta; later samples rotate by
+                // one degree around Z. This matches the firmware's relative
+                // Euler-degree deltas plus absolute quaternion convention.
+                let delta_y = if first {
+                    first = false;
+                    0
+                } else {
+                    1
+                };
+                yaw_degrees = yaw_degrees.wrapping_add(delta_y);
 
-                // Deterministic unit quaternion rotating around Z.
-                let half_angle = step as f64 * 0.01;
+                let half_angle = (yaw_degrees as f64).to_radians() * 0.5;
                 let rotation = RawRotation {
-                    raw_x: step,
-                    raw_y: step.wrapping_mul(2),
-                    raw_z: step.wrapping_mul(3),
+                    raw_x: 0,
+                    raw_y: delta_y,
+                    raw_z: 0,
                     quat: Some(Quaternion {
                         x: 0.0,
                         y: 0.0,

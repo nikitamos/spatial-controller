@@ -82,6 +82,11 @@ std::unique_ptr<QGrpcServerStream> SpatialClient::watchLogs(LogSeverity minSever
     return m_client.WatchLogs(filter);
 }
 
+std::unique_ptr<QGrpcServerStream> SpatialClient::watchPositionHealth()
+{
+    return m_client.WatchPositionHealth(google::protobuf::Empty{});
+}
+
 std::unique_ptr<QGrpcServerStream> SpatialClient::rawRotations()
 {
     return m_client.RawRotations(google::protobuf::Empty{});

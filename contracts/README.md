@@ -11,13 +11,14 @@ The daemon serves it over an abstract Unix domain socket (see the top-level
 | --- | --- | --- |
 | `WatchLogs(LogFilter)` | server stream | Daemon log entries, filtered by minimum severity. |
 | `LastLog(Empty)` | unary | The most recent log entry. |
-| `RawRotations(Empty)` | server stream | Euler increments and absolute orientation quaternion as reported by the device. |
+| `RawRotations(Empty)` | server stream | Relative Euler-degree increments (`raw_x/y/z`) and absolute orientation quaternion (`quat`). |
 | `RotationMagneticField(Empty)` | server stream | TLE493D and MLX90393 flux densities in mT, with a device timestamp. |
 | `RawPositions(Empty)` | server stream | Raw position counters (position module). |
 | `WatchFaults(FaultFilter)` | server stream | Fault state transitions; the active set is sent first. |
 | `ActiveFaults(Empty)` | unary | The currently active faults. |
+| `WatchPositionHealth(Empty)` | server stream | Position-module health; the current health is sent first when available, then every update. |
 | `CalibrateOrientationModule(Empty)` | unary | Run orientation-module hard-iron calibration; completes when the device reports the outcome. |
-| `CalibrateShiftModule(Empty)` | unary | Reserved for shift/position-module calibration; currently returns `UNIMPLEMENTED`. |
+| `CalibrateShiftModule(Empty)` | unary | Run position-module quiescent-offset calibration; completes when the device reports the outcome. |
 | `UploadCalibrationProfile(CalibrationProfile)` | unary | Store the profile on the host and upload it to the device. |
 | `DownloadCalibrationProfile(Empty)` | unary | Read the device's current calibration profile. |
 | `ResetDevice(Empty)` | unary | Ask the device to reset. |
@@ -102,25 +103,49 @@ request cannot be delivered, and `DEADLINE_EXCEEDED` if the device does not
 finish in time. The wire format is documented in
 [`../docking/README.md`](../docking/README.md).
 
-`CalibrateShiftModule` currently always returns `UNIMPLEMENTED`; see
-[`../SHIFT-CALIBRATION-PROMPT.md`](../SHIFT-CALIBRATION-PROMPT.md) for the
-implementation checklist.
+`CalibrateShiftModule` uses the same request/completion reports with module
+`1`, shares the single-calibration lock, and stores the five quiescent Hall ADC
+offsets (`shift_d1`..`shift_d5`) on success. A profile without a successful
+shift calibration carries `shift_valid = false` and is treated as "shift not
+calibrated" rather than as zero offsets.
+
+## Position health
+
+The device reports position-module health over HID report 12. The daemon exposes
+it as `PositionHealth` on `WatchPositionHealth`:
+
+- `state` is `INIT`, `RUNNING`, `DEGRADED` (one sensor unavailable; affected
+  axes are held) or `FAILED` (two or more unavailable; position forced to zero).
+- Sensor masks use bit `i` for Hall sensor `i` (D1 = bit 0 .. D5 = bit 4):
+  `fault_mask` marks unavailable/unusable sensors, `suspect_mask` marks sensors
+  with unconfirmed bad frames, `saturated_mask` marks samples outside the
+  linear range, and `sustained_saturation_mask` marks sensors saturated for at
+  least five frames.
+- `verified` becomes true once array motion has been observed, making the
+  stuck-sensor check meaningful.
+
+Electrical/range failures map to `SENSOR_OUT_OF_RANGE` faults; diagnostic
+failures (rough noise or stuck sensor) map to `INVALID_DATA`. Sustained
+saturation degrades the affected sensor after five frames and is tracked
+separately from faults.
 
 ## Calibration profiles and device reset
 
-`UploadCalibrationProfile` sends a `CalibrationProfile` with six float offsets
-(`tle_x/y/z`, `mlx_x/y/z`, in mT) to the device and also stores the same value
-on the host, replacing any previous profile. The profile is stored as
-serialized protobuf in `~/.config/spatial-controller/calibration.pb`.
-`DownloadCalibrationProfile` asks the device for its currently active offsets
-and returns them; it times out with `DEADLINE_EXCEEDED` if the device does not
-report them.
+`UploadCalibrationProfile` sends a `CalibrationProfile` to the device and also
+stores the same value on the host, replacing any previous profile. In addition
+to the six orientation offsets (`tle_x/y/z`, `mlx_x/y/z`, in mT), the profile
+carries the five shift offsets (`shift_d1`..`shift_d5`, quiescent ADC codes) and
+`shift_valid`. The profile is stored as serialized protobuf in
+`~/.config/spatial-controller/calibration.pb`. `DownloadCalibrationProfile`
+asks the device for its current profile and returns it; it times out with
+`DEADLINE_EXCEEDED` if the device does not report it.
 
 On connect, the daemon automatically uploads the stored profile if the file
 exists. When a calibration RPC finishes, the daemon downloads the device's
 profile and stores it so the file always reflects the latest offsets.
 `ResetDevice` asks the device to reset over HID.
 
-`RawRotation` now also carries `quat`, a normalized right-handed Hamilton
-quaternion (`x`, `y`, `z`, `w`) describing the device's absolute orientation;
-`raw_x/y/z` remain the integer Euler increments.
+`RawRotation` carries relative Euler-degree increments in `raw_x/y/z` (the
+first valid sample has zero increments; clients integrate and wrap the result
+to `(-180, 180]`) plus `quat`, a normalized right-handed Hamilton quaternion
+(`x`, `y`, `z`, `w`) describing the device's absolute orientation.

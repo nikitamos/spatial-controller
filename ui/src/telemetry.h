@@ -15,14 +15,39 @@ struct PositionSample {
     double z = 0.0;
 };
 
-/// One orientation report, normalized to [-1, 1].
+/// One orientation sample, absolute Euler angles in degrees.
 ///
-/// Full scale corresponds to roughly +/-180 degrees. The exact convention is
-/// defined by the orientation module and may change without affecting the UI.
+/// The orientation module reports relative Euler-degree increments; sources
+/// integrate them into absolute angles wrapped to `(-180, 180]`.
 struct RotationSample {
     double x = 0.0;
     double y = 0.0;
     double z = 0.0;
+};
+
+/// Overall health of the five-sensor position module.
+///
+/// Values match `daemon.proto`'s `PositionSystemState`.
+enum class PositionHealthState {
+    Unspecified = 0,
+    Init = 1,
+    Running = 2,
+    Degraded = 3,
+    Failed = 4,
+};
+
+/// One position-module health report.
+///
+/// Sensor masks use bit `i` for Hall sensor `i` (D1 = bit 0 .. D5 = bit 4).
+struct PositionHealthSample {
+    PositionHealthState state = PositionHealthState::Unspecified;
+    quint32 faultMask = 0;
+    quint32 suspectMask = 0;
+    quint32 saturatedMask = 0;
+    quint32 sustainedSaturationMask = 0;
+    bool verified = false;
+
+    bool operator==(const PositionHealthSample &) const = default;
 };
 
 /// A daemon log line.
@@ -35,6 +60,7 @@ struct LogLine {
 
 Q_DECLARE_METATYPE(PositionSample)
 Q_DECLARE_METATYPE(RotationSample)
+Q_DECLARE_METATYPE(PositionHealthSample)
 Q_DECLARE_METATYPE(LogLine)
 
 /// Abstract source of device telemetry.
@@ -64,9 +90,15 @@ public:
     /// Human readable name shown in the UI.
     [[nodiscard]] virtual QString displayName() const = 0;
 
+    /// Nominal interval between telemetry updates in milliseconds.
+    ///
+    /// The UI uses it to scale its stale/lost watchdog (3x and 10x).
+    [[nodiscard]] virtual int expectedPeriodMs() const { return 50; }
+
 signals:
     void positionReceived(const PositionSample &sample);
     void rotationReceived(const RotationSample &sample);
+    void healthReceived(const PositionHealthSample &health);
     /// Bitfield from the firmware's report 3; only the direct HID source
     /// emits it today.
     void buttonsReceived(quint32 buttons);

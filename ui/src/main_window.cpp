@@ -30,6 +30,7 @@
 #include <cmath>
 
 #include "device_view.h"
+#include "health.h"
 #include "hid_source.h"
 #include "simulated_source.h"
 #include "sparkline.h"
@@ -327,6 +328,12 @@ MainWindow::MainWindow(QString socketName,
     connect(m_statsTimer, &QTimer::timeout, this,
             &MainWindow::refreshStatistics);
     m_statsTimer->start();
+
+    m_watchdogTimer = new QTimer(this);
+    m_watchdogTimer->setInterval(100);
+    connect(m_watchdogTimer, &QTimer::timeout, this,
+            &MainWindow::checkWatchdog);
+    m_watchdogTimer->start();
 
     statusBar()->showMessage(
         QStringLiteral("Ready · choose a source and press Connect"));
@@ -627,7 +634,7 @@ QWidget *MainWindow::buildSidePanel()
     // ----- Orientation -----
     QFrame *orientation = createCard(
         QStringLiteral("ORIENTATION"),
-        QStringLiteral("RX / RY / RZ · full scale ≈ ±180°"));
+        QStringLiteral("Integrated deltas · absolute Euler angles wrapped ±180°"));
     auto *rotationGrid = new QGridLayout;
     rotationGrid->setHorizontalSpacing(10);
     rotationGrid->setVerticalSpacing(9);
@@ -658,6 +665,32 @@ QWidget *MainWindow::buildSidePanel()
     cardLayout(orientation)->addLayout(rotationGrid);
     layout->addWidget(orientation);
 
+    // ----- Position health -----
+    QFrame *health = createCard(
+        QStringLiteral("POSITION HEALTH"),
+        QStringLiteral("D1 = bit 0 .. D5 = bit 4 · masks 0x00 = healthy"));
+    auto *healthGrid = new QGridLayout;
+    healthGrid->setHorizontalSpacing(12);
+    healthGrid->setVerticalSpacing(6);
+
+    const auto addHealthStat = [&](int row, const QString &name,
+                                   QLabel *&target) {
+        healthGrid->addWidget(fieldLabel(name, health), row, 0);
+        target = new QLabel(QStringLiteral("—"), health);
+        target->setObjectName(QStringLiteral("mono"));
+        target->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        healthGrid->addWidget(target, row, 1);
+    };
+    addHealthStat(0, QStringLiteral("State"), m_healthStateLabel);
+    addHealthStat(1, QStringLiteral("Faults"), m_healthFaultLabel);
+    addHealthStat(2, QStringLiteral("Suspect"), m_healthSuspectLabel);
+    addHealthStat(3, QStringLiteral("Saturated"), m_healthSaturatedLabel);
+    addHealthStat(4, QStringLiteral("Sustained"), m_healthSustainedLabel);
+    addHealthStat(5, QStringLiteral("Verified"), m_healthVerifiedLabel);
+    healthGrid->setColumnStretch(1, 1);
+    cardLayout(health)->addLayout(healthGrid);
+    layout->addWidget(health);
+
     // ----- Telemetry -----
     QFrame *telemetry = createCard(QStringLiteral("TELEMETRY"), QString());
     auto *telemetryGrid = new QGridLayout;
@@ -681,10 +714,9 @@ QWidget *MainWindow::buildSidePanel()
     cardLayout(telemetry)->addLayout(telemetryGrid);
 
     auto *note = new QLabel(
-        QStringLiteral("Sensor health and calibration flags are not exported "
-                       "by daemon.proto yet. The button bitfield is available "
-                       "in direct HID mode; extend the contract with a "
-                       "diagnostics message to show it for the daemon too."),
+        QStringLiteral("Health is streamed independently (HID report 12 or "
+                       "WatchPositionHealth). Stale or lost position telemetry "
+                       "is flagged automatically and the source reconnects."),
         telemetry);
     note->setObjectName(QStringLiteral("cardHint"));
     note->setWordWrap(true);
@@ -800,6 +832,17 @@ void MainWindow::stopSource()
         m_source = nullptr;
     }
 
+    m_connected = false;
+    m_hasTelemetry = false;
+    m_watchdogArmed = false;
+    m_stale = false;
+    m_lost = false;
+    m_connectionDetail.clear();
+    m_lastSample.invalidate();
+    m_watchdogClock.invalidate();
+    m_view->setStale(false);
+    resetHealthCard();
+
     m_connectButton->setText(QStringLiteral("Connect"));
     m_view->setOnline(false);
     m_sourceLabel->setText(QStringLiteral("—"));
@@ -809,6 +852,16 @@ void MainWindow::stopSource()
     m_sessionLabel->setText(QStringLiteral("—"));
     updatePill(false, QStringLiteral("Not connected"));
     updateControls();
+}
+
+void MainWindow::reconnectSource()
+{
+    if (!m_source)
+        return;
+    appendLog({QDateTime::currentDateTime().toString(QStringLiteral("HH:mm:ss")),
+               QStringLiteral("ui"),
+               QStringLiteral("telemetry lost — reconnecting source"), 3});
+    startSource();
 }
 
 void MainWindow::setSource(TelemetrySource *source)
@@ -828,6 +881,8 @@ void MainWindow::setSource(TelemetrySource *source)
             &MainWindow::onPositionReceived);
     connect(m_source, &TelemetrySource::rotationReceived, this,
             &MainWindow::onRotationReceived);
+    connect(m_source, &TelemetrySource::healthReceived, this,
+            &MainWindow::onHealthReceived);
     connect(m_source, &TelemetrySource::buttonsReceived, this,
             &MainWindow::onButtonsReceived);
     connect(m_source, &TelemetrySource::logReceived, this,
@@ -837,11 +892,23 @@ void MainWindow::setSource(TelemetrySource *source)
     connect(m_source, &TelemetrySource::errorOccurred, this,
             &MainWindow::onError);
 
+    m_connected = false;
+    m_hasTelemetry = false;
+    m_watchdogArmed = false;
+    m_stale = false;
+    m_lost = false;
+    m_connectionDetail.clear();
+    m_hasHealth = false;
+    m_lastHealth = {};
+
     m_view->clearTrail();
+    m_view->setStale(false);
+    resetHealthCard();
     m_trend->clear();
     m_sampleCount = 0;
     m_rateCount = 0;
     m_lastSample.invalidate();
+    m_watchdogClock.invalidate();
     m_uptime.restart();
     m_sessionLabel->setText(QStringLiteral("00:00"));
     m_buttonsLabel->setText(QStringLiteral("—"));
@@ -855,8 +922,27 @@ void MainWindow::setSource(TelemetrySource *source)
     m_source->start();
 }
 
+void MainWindow::noteTelemetry()
+{
+    const bool recovered = m_stale || m_lost;
+    m_lastSample.restart();
+    m_watchdogClock.restart();
+    m_hasTelemetry = true;
+    m_watchdogArmed = true;
+    if (!recovered)
+        return;
+
+    m_stale = false;
+    m_lost = false;
+    m_view->setStale(false);
+    if (m_connected)
+        updatePill(true, m_connectionDetail);
+    statusBar()->showMessage(QStringLiteral("Telemetry resumed"), 3000);
+}
+
 void MainWindow::onPositionReceived(const PositionSample &sample)
 {
+    noteTelemetry();
     m_view->setTargetPosition(sample);
     m_trend->addSample(sample);
 
@@ -866,20 +952,82 @@ void MainWindow::onPositionReceived(const PositionSample &sample)
         m_positionBars[i]->setValue(values[i]);
     }
 
-    m_lastSample.start();
     ++m_sampleCount;
     ++m_rateCount;
 }
+
 void MainWindow::onRotationReceived(const RotationSample &sample)
 {
+    noteTelemetry();
     m_view->setTargetRotation(sample);
 
     const double values[] = {sample.x, sample.y, sample.z};
     for (int i = 0; i < 3; ++i) {
         m_rotationValues[i]->setText(
-            QStringLiteral("%1°").arg(std::lround(values[i] * 180.0)));
-        m_rotationBars[i]->setValue(values[i]);
+            QStringLiteral("%1°").arg(std::lround(values[i])));
+        m_rotationBars[i]->setValue(std::clamp(values[i] / 180.0, -1.0, 1.0));
     }
+}
+
+void MainWindow::onHealthReceived(const PositionHealthSample &health)
+{
+    if (m_hasHealth && m_lastHealth == health)
+        return;
+
+    updateHealthCard(health);
+
+    const int severity = health.state == PositionHealthState::Failed ? 4
+        : health.state == PositionHealthState::Degraded ? 3
+        : 2;
+    const QString summary = QStringLiteral(
+        "position health %1 · fault=%2 suspect=%3 saturated=%4 sustained=%5 verified=%6")
+        .arg(spatial::health::stateName(health.state),
+             spatial::health::formatMask(health.faultMask),
+             spatial::health::formatMask(health.suspectMask),
+             spatial::health::formatMask(health.saturatedMask),
+             spatial::health::formatMask(health.sustainedSaturationMask),
+             health.verified ? QStringLiteral("yes") : QStringLiteral("no"));
+    appendLog({QDateTime::currentDateTime().toString(QStringLiteral("HH:mm:ss")),
+               QStringLiteral("health"), summary, severity});
+}
+
+void MainWindow::resetHealthCard()
+{
+    if (!m_healthStateLabel)
+        return;
+    QLabel *const labels[] = {
+        m_healthStateLabel, m_healthFaultLabel, m_healthSuspectLabel,
+        m_healthSaturatedLabel, m_healthSustainedLabel, m_healthVerifiedLabel,
+    };
+    for (QLabel *label : labels) {
+        if (!label)
+            continue;
+        label->setText(QStringLiteral("—"));
+        label->setStyleSheet(QString());
+    }
+}
+
+void MainWindow::updateHealthCard(const PositionHealthSample &health)
+{
+    m_hasHealth = true;
+    m_lastHealth = health;
+
+    m_healthStateLabel->setText(spatial::health::stateName(health.state));
+    m_healthStateLabel->setStyleSheet(
+        QStringLiteral("color: %1; font-weight: 800;")
+            .arg(spatial::health::stateColor(health.state)));
+    m_healthFaultLabel->setText(spatial::health::formatMask(health.faultMask));
+    m_healthSuspectLabel->setText(
+        spatial::health::formatMask(health.suspectMask));
+    m_healthSaturatedLabel->setText(
+        spatial::health::formatMask(health.saturatedMask));
+    m_healthSustainedLabel->setText(
+        spatial::health::formatMask(health.sustainedSaturationMask));
+    m_healthVerifiedLabel->setText(
+        health.verified ? QStringLiteral("YES") : QStringLiteral("NO"));
+    m_healthVerifiedLabel->setStyleSheet(
+        health.verified ? QStringLiteral("color: #166534;")
+                        : QStringLiteral("color: #b45309;"));
 }
 
 void MainWindow::onButtonsReceived(quint32 buttons)
@@ -895,18 +1043,35 @@ void MainWindow::onLogReceived(const LogLine &line)
 
 void MainWindow::onConnectionChanged(bool connected, const QString &detail)
 {
-    m_view->setOnline(connected);
-    updatePill(connected, detail);
-
-    if (!connected && m_buttonsLabel)
-        m_buttonsLabel->setText(QStringLiteral("—"));
+    m_connected = connected;
+    m_connectionDetail = detail;
 
     if (connected) {
+        m_view->setOnline(true);
+        m_watchdogClock.restart();
+        m_watchdogArmed = true;
+        if (!m_stale)
+            updatePill(true, detail);
         statusBar()->showMessage(
             QStringLiteral("Connected · %1").arg(detail), 5000);
-    } else {
-        statusBar()->showMessage(detail, 5000);
+        return;
     }
+
+    m_hasTelemetry = false;
+    m_watchdogArmed = false;
+    m_stale = false;
+    m_lost = false;
+    m_lastSample.invalidate();
+    m_watchdogClock.invalidate();
+    m_view->setOnline(false);
+    m_view->setStale(false);
+    resetHealthCard();
+    updatePill(false, detail);
+
+    if (m_buttonsLabel)
+        m_buttonsLabel->setText(QStringLiteral("—"));
+
+    statusBar()->showMessage(detail, 5000);
 }
 
 void MainWindow::onError(const QString &message)
@@ -926,6 +1091,18 @@ void MainWindow::updatePill(bool connected, const QString &detail)
         text = QStringLiteral("LIVE");
         background = QStringLiteral("#dcfce7");
         foreground = QStringLiteral("#166534");
+    } else if (detail.startsWith(QStringLiteral("telemetry stale"),
+                                 Qt::CaseInsensitive)) {
+        text = QStringLiteral("STALE");
+        background = QStringLiteral("#fef3c7");
+        foreground = QStringLiteral("#92400e");
+    } else if (detail.startsWith(QStringLiteral("telemetry lost"),
+                                 Qt::CaseInsensitive)
+               || detail.startsWith(QStringLiteral("telemetry"),
+                                    Qt::CaseInsensitive)) {
+        text = QStringLiteral("LOST");
+        background = QStringLiteral("#fee2e2");
+        foreground = QStringLiteral("#991b1b");
     } else if (detail.startsWith(QStringLiteral("connect"), Qt::CaseInsensitive)
                || detail.startsWith(QStringLiteral("starting"),
                                     Qt::CaseInsensitive)) {
@@ -992,7 +1169,7 @@ void MainWindow::refreshStatistics()
     }
 
     if (m_ageLabel) {
-        if (m_sampleCount == 0 || !m_lastSample.isValid()) {
+        if (!m_hasTelemetry || !m_lastSample.isValid()) {
             m_ageLabel->setText(QStringLiteral("—"));
         } else {
             const qint64 milliseconds = m_lastSample.elapsed();
@@ -1012,6 +1189,44 @@ void MainWindow::refreshStatistics()
                 QStringLiteral("%1:%2").arg(seconds / 60, 2, 10, QLatin1Char('0'))
                     .arg(seconds % 60, 2, 10, QLatin1Char('0')));
         }
+    }
+}
+
+void MainWindow::checkWatchdog()
+{
+    if (!m_source || !m_connected || !m_watchdogArmed
+        || !m_watchdogClock.isValid()) {
+        return;
+    }
+
+    const qint64 period = std::max(1, m_source->expectedPeriodMs());
+    const qint64 staleAfter = std::max<qint64>(period * 3, 300);
+    const qint64 lostAfter = std::max<qint64>(period * 10, 1500);
+    const qint64 elapsed = m_watchdogClock.elapsed();
+
+    if (elapsed >= lostAfter) {
+        if (m_lost)
+            return;
+        m_stale = true;
+        m_lost = true;
+        m_view->setStale(true);
+        updatePill(false,
+                   QStringLiteral("telemetry lost — reconnecting (%1 ms)")
+                       .arg(elapsed));
+        statusBar()->showMessage(
+            QStringLiteral("Telemetry lost — reconnecting source"), 5000);
+        QTimer::singleShot(0, this, [this] { reconnectSource(); });
+        return;
+    }
+
+    if (elapsed >= staleAfter && !m_stale) {
+        m_stale = true;
+        m_view->setStale(true);
+        updatePill(false,
+                   QStringLiteral("telemetry stale · no data for %1 ms")
+                       .arg(elapsed));
+        statusBar()->showMessage(
+            QStringLiteral("Telemetry stale — waiting for device data"), 5000);
     }
 }
 

@@ -12,6 +12,7 @@
 using some::spatial::daemon::CalibrationProfile;
 using some::spatial::daemon::CalibrationResult;
 using some::spatial::daemon::LogEntry;
+using some::spatial::daemon::PositionHealth;
 using some::spatial::daemon::RawPosition;
 using some::spatial::daemon::RawRotation;
 
@@ -70,10 +71,11 @@ private slots:
 
     void lastLog();
     void calibrateOrientationModule();
-    void calibrateShiftModuleIsStub();
+    void calibrateShiftModule();
     void uploadDownloadCalibrationProfile();
     void resetDevice();
     void watchLogsFiltersBySeverity();
+    void watchPositionHealth();
     void rawRotations();
     void rawPositions();
 
@@ -153,15 +155,33 @@ void SpatialClientTest::calibrateOrientationModule()
                  CALIBRATION_STATUS_SUCCESS);
 }
 
-void SpatialClientTest::calibrateShiftModuleIsStub()
+void SpatialClientTest::calibrateShiftModule()
 {
     SpatialClient client(SpatialClient::urlForSocket(m_socketName));
 
     auto reply = client.calibrateShiftModule();
     const auto status = waitForFinished(reply.get());
     QVERIFY2(status.has_value(), "CalibrateShiftModule timed out");
-    QVERIFY(!status->isOk());
-    QCOMPARE(status->code(), QtGrpc::StatusCode::Unimplemented);
+    QVERIFY2(status->isOk(), qPrintable(status->message()));
+
+    const auto result = reply->read<CalibrationResult>();
+    QVERIFY(result.has_value());
+    QCOMPARE(result->module(),
+             some::spatial::daemon::ModuleIdGadget::ModuleId::MODULE_ID_POSITION);
+    QCOMPARE(result->status(),
+             some::spatial::daemon::CalibrationStatusGadget::CalibrationStatus::
+                 CALIBRATION_STATUS_SUCCESS);
+
+    auto download = client.downloadCalibrationProfile();
+    const auto downloadStatus = waitForFinished(download.get());
+    QVERIFY2(downloadStatus.has_value(), "DownloadCalibrationProfile timed out");
+    QVERIFY2(downloadStatus->isOk(), qPrintable(downloadStatus->message()));
+
+    const auto profile = download->read<CalibrationProfile>();
+    QVERIFY(profile.has_value());
+    QVERIFY(profile->shiftValid());
+    QCOMPARE(profile->shiftD1(), 2048.0F);
+    QCOMPARE(profile->shiftD5(), 2048.0F);
 }
 
 void SpatialClientTest::uploadDownloadCalibrationProfile()
@@ -175,6 +195,12 @@ void SpatialClientTest::uploadDownloadCalibrationProfile()
     profile.setMlxX(-4.5f);
     profile.setMlxY(5.5f);
     profile.setMlxZ(-6.5f);
+    profile.setShiftD1(2010.0f);
+    profile.setShiftD2(2011.0f);
+    profile.setShiftD3(2012.0f);
+    profile.setShiftD4(2013.0f);
+    profile.setShiftD5(2014.0f);
+    profile.setShiftValid(true);
 
     auto upload = client.uploadCalibrationProfile(profile);
     const auto uploadStatus = waitForFinished(upload.get());
@@ -194,6 +220,12 @@ void SpatialClientTest::uploadDownloadCalibrationProfile()
     QCOMPARE(downloaded->mlxX(), profile.mlxX());
     QCOMPARE(downloaded->mlxY(), profile.mlxY());
     QCOMPARE(downloaded->mlxZ(), profile.mlxZ());
+    QCOMPARE(downloaded->shiftD1(), profile.shiftD1());
+    QCOMPARE(downloaded->shiftD2(), profile.shiftD2());
+    QCOMPARE(downloaded->shiftD3(), profile.shiftD3());
+    QCOMPARE(downloaded->shiftD4(), profile.shiftD4());
+    QCOMPARE(downloaded->shiftD5(), profile.shiftD5());
+    QCOMPARE(downloaded->shiftValid(), profile.shiftValid());
 }
 
 void SpatialClientTest::resetDevice()
@@ -223,6 +255,25 @@ void SpatialClientTest::watchLogsFiltersBySeverity()
     }
 }
 
+void SpatialClientTest::watchPositionHealth()
+{
+    SpatialClient client(SpatialClient::urlForSocket(m_socketName));
+    auto stream = client.watchPositionHealth();
+
+    const auto health = collectMessages<PositionHealth>(stream.get(), 1);
+    stream->cancel();
+
+    QCOMPARE(health.size(), 1);
+    QCOMPARE(health.first().state(),
+             some::spatial::daemon::PositionSystemStateGadget::PositionSystemState::
+                 POSITION_SYSTEM_STATE_RUNNING);
+    QCOMPARE(health.first().faultMask(), 0u);
+    QCOMPARE(health.first().suspectMask(), 0u);
+    QCOMPARE(health.first().saturatedMask(), 0u);
+    QCOMPARE(health.first().sustainedSaturationMask(), 0u);
+    QCOMPARE(health.first().verified(), true);
+}
+
 void SpatialClientTest::rawRotations()
 {
     SpatialClient client(SpatialClient::urlForSocket(m_socketName));
@@ -232,8 +283,11 @@ void SpatialClientTest::rawRotations()
     stream->cancel();
 
     QCOMPARE(rotations.size(), 3);
-    for (const auto &rotation : rotations) {
-        QCOMPARE(rotation.rawY(), rotation.rawX() * 2u);
+    for (int i = 0; i < rotations.size(); ++i) {
+        const auto &rotation = rotations.at(i);
+        QCOMPARE(rotation.rawX(), 0);
+        QCOMPARE(rotation.rawZ(), 0);
+        QCOMPARE(rotation.rawY(), i == 0 ? 0 : 1);
         QVERIFY(rotation.hasQuat());
         const auto &q = rotation.quat();
         const double norm = std::sqrt(q.x() * q.x() + q.y() * q.y()

@@ -110,4 +110,5 @@ using the `File > Open Workspace from File` menu.
 | `blender/` | Python client for Blender integrations |
 | `ui/` | Qt 6 C++ client |
 | `device/` | Embedded firmware |
+| `shift-core/` | Host-testable `no_std` position filter, shift math and diagnostics |
 | `docking/` | Interface between device and the host |

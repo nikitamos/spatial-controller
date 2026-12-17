@@ -162,9 +162,9 @@ class SpatialControllerDaemonServicer:
         raise NotImplementedError('Method not implemented!')
 
     def CalibrateOrientationModule(self, request, context):
-        """/ Runs the hard-iron calibration of the orientation module. The call
-        / completes when the device reports that calibration finished. Only one
-        / calibration may run at a time; a concurrent call fails with
+        """/ Calibrates the orientation module (TLE493D + MLX90393 hard-iron offsets).
+        / The call completes when the device reports that calibration finished.
+        / Only one calibration may run at a time; a concurrent call fails with
         / `ALREADY_EXISTS`.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
@@ -172,7 +172,10 @@ class SpatialControllerDaemonServicer:
         raise NotImplementedError('Method not implemented!')
 
     def CalibrateShiftModule(self, request, context):
-        """Missing associated documentation comment in .proto file."""
+        """/ Calibrates the five-sensor position module (quiescent ADC offsets D1..D5)
+        / and persists the resulting profile. Shares the single-calibration lock
+        / and completion semantics with `CalibrateOrientationModule`.
+        """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')

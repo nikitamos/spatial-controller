@@ -20,6 +20,7 @@ The host side is Linux/Unix-only. Abstract sockets are a Linux feature.
 | `contracts/` | Single source of truth: `daemon.proto` |
 | `client/` | Host Rust crate: daemon, mock daemon, defmt log reader |
 | `docking/` | `no_std` shared HID report types and descriptor |
+| `shift-core/` | `no_std` host-testable position filter, shift calibration math and health diagnostics |
 | `device/` | Embedded firmware; **separate Cargo workspace** |
 | `blender/` | Python gRPC client (`spatial_blender`) |
 | `ui/` | Qt 6 / C++23 client (`spatial_client`, `spatial-ui`) |
@@ -27,8 +28,9 @@ The host side is Linux/Unix-only. Abstract sockets are a Linux feature.
 
 The repository has two Cargo workspaces:
 
-- Root workspace: `client`, `docking` (host).
-- `device/` workspace: `spatial` (firmware), `tle493d` (sensor driver).
+- Root workspace: `client`, `docking`, `shift-core` (host).
+- `device/` workspace: `spatial` (firmware), `tle493d` (sensor driver);
+  `spatial` path-depends on `../shift-core`.
 
 Root `cargo` commands do **not** build the firmware. Use the `Makefile` or pass
 `--manifest-path=device/spatial/Cargo.toml`.
@@ -109,8 +111,30 @@ Do not reintroduce filesystem socket handling (`/tmp/*.sock`, `remove_file`,
   the firmware ELF over serial.
 - Controller polling runs on a dedicated thread and publishes `Position` /
   `Rotation` events through `tokio::sync::broadcast` channels.
-- `docking` is `#![no_std]` and shared with firmware. Do not add `std`
-  dependencies there.
+- HID report semantics: report 2 carries relative Euler-degree increments
+  plus an absolute quaternion (first valid sample has zero deltas; clients
+  integrate and wrap angles to `(-180, 180]`); report 12 carries position
+  health (`state`, masks, `verified`); reports 8/10 carry the orientation
+  offsets plus `shift_d1`..`shift_d5` and `shift_valid`.
+- Shift calibration stores five quiescent ADC offsets D1–D5 and an explicit
+  `shift_valid`; old profiles with `shift_valid = false` mean "shift not
+  calibrated", not zero offsets.
+- `docking` and `shift-core` are `#![no_std]`. Do not add `std` dependencies
+  there. `shift-core` holds pure position/shift/diagnostics logic so it can be
+  unit-tested on the host; firmware re-exports thin wrappers around it.
+- Position-module health: electrical/range failures map to
+  `SENSOR_OUT_OF_RANGE`, diagnostic failures (rough noise/stuck sensor) to
+  `INVALID_DATA`; sustained saturation is
+  tracked separately and degrades the affected sensor after five frames. One
+  unavailable sensor holds affected axes (`DEGRADED`), two or more force
+  position to zero (`FAILED`).
+- UI rotation samples are absolute integrated Euler degrees; `grpc_source`
+  and `hid_source` integrate report deltas and reset the accumulator on
+  connection/stream loss. Python's `RotationAccumulator` consumes the same
+  relative deltas without wrapping. The UI shows a position-health card and
+  runs a telemetry watchdog (`max(3·period, 300 ms)` stale,
+  `max(10·period, 1500 ms)` lost) that reconnects the source. gRPC streams
+  reconnect independently; normal stream completion is not fatal.
 - USB VID/PID: `0xC0DE` / `0xCAFE`.
 - Proto package/service: `some.spatial.daemon.SpatialControllerDaemon`.
 
@@ -132,7 +156,8 @@ Do not reintroduce filesystem socket handling (`/tmp/*.sock`, `remove_file`,
 4. Rebuild Rust (`cargo build -p client`), which regenerates stubs.
 5. Run `make python-protos` and commit the generated Python files.
 6. Update the Qt wrapper (`ui/src/spatial_client.{h,cpp}`) and its test.
-7. Run `make test`.
+7. Implement/update the Qt source (`grpc_source`) and stream test where needed.
+8. Run `make test`.
 
 Keep field numbers and enum values backward compatible. Wire structs currently
 use `int32` in protobuf even though firmware reports are `i16`.
@@ -145,7 +170,8 @@ use `int32` in protobuf even though firmware reports are `i16`.
 - Use Conventional Commit prefixes seen in history: `feat:`, `fix:`, `chore:`.
 - Do not commit build artifacts: `target/`, `device/target/`, `ui/build*/`,
   `blender/.venv/`, `compile_commands.json`.
-- Do not add hardware-dependent code paths to tests; use the mock daemon.
+- Do not add hardware-dependent code paths to tests; use the mock daemon for
+  integration tests and pure parser/logic tests for the UI.
 - Firmware builds use Clang with GCC headers; override with `DEVICE_CC` /
   `DEVICE_CFLAGS` if needed.
 

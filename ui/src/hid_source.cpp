@@ -4,6 +4,7 @@
 #include <QFile>
 #include <QSocketNotifier>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstring>
 
@@ -241,6 +242,7 @@ void HidTelemetrySource::tryOpen()
     m_missingReported = false;
     m_newPosition = false;
     m_newRotation = false;
+    m_rotationIntegrator.reset();
     m_haveButtons = false;
     m_buttons = 0;
 
@@ -292,11 +294,27 @@ void HidTelemetrySource::handleReport(const quint8 *data, qsizetype size)
         break;
 
     case spatial::hid::ParsedReport::Kind::Rotation:
-        m_rotation = {spatial::hid::normalizeAxis(report.x),
-                      spatial::hid::normalizeAxis(report.y),
-                      spatial::hid::normalizeAxis(report.z)};
+        // Firmware reports relative Euler-degree deltas. Integrate them into
+        // absolute angles, wrapped to (-180, 180] to avoid discontinuity.
+        m_rotation = m_rotationIntegrator.integrate(
+            {static_cast<double>(report.x),
+             static_cast<double>(report.y),
+             static_cast<double>(report.z)});
         m_newRotation = true;
         break;
+
+    case spatial::hid::ParsedReport::Kind::Health: {
+        PositionHealthSample health;
+        health.state = static_cast<PositionHealthState>(
+            std::clamp<int>(report.healthState + 1, 1, 4));
+        health.faultMask = report.faultMask;
+        health.suspectMask = report.suspectMask;
+        health.saturatedMask = report.saturatedMask;
+        health.sustainedSaturationMask = report.sustainedSaturationMask;
+        health.verified = report.verified;
+        emit healthReceived(health);
+        break;
+    }
 
     case spatial::hid::ParsedReport::Kind::Buttons:
         if (!m_haveButtons || report.buttons != m_buttons) {
@@ -360,6 +378,7 @@ void HidTelemetrySource::closeDevice()
     m_devicePath.clear();
     m_newPosition = false;
     m_newRotation = false;
+    m_rotationIntegrator.reset();
 }
 
 #else // !Q_OS_LINUX

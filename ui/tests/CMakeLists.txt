@@ -38,6 +38,28 @@ if(TARGET Qt6::Test)
 
     add_test(NAME hid_report COMMAND tst_hid_report)
     set_tests_properties(hid_report PROPERTIES TIMEOUT 30)
+
+    # Rotation integration and health formatting are pure UI logic.
+    qt_add_executable(tst_telemetry_logic
+        tst_telemetry_logic.cpp
+        ../src/health.cpp
+        ../src/health.h
+        ../src/rotation_integrator.cpp
+        ../src/rotation_integrator.h
+        ../src/telemetry.h
+    )
+
+    target_include_directories(tst_telemetry_logic PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/../src"
+    )
+
+    target_link_libraries(tst_telemetry_logic PRIVATE
+        Qt6::Core
+        Qt6::Test
+    )
+
+    add_test(NAME telemetry_logic COMMAND tst_telemetry_logic)
+    set_tests_properties(telemetry_logic PROPERTIES TIMEOUT 30)
 endif()
 
 if(SPATIAL_HAS_GRPC AND TARGET Qt6::Test)

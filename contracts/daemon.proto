@@ -15,13 +15,15 @@ message Quaternion {
 }
 
 message RawRotation {
-  // Euler X angle
+  // Euler X increment since the previous valid report, in degrees.
   int32 raw_x = 1;
-  // Euler Y angle
+  // Euler Y increment since the previous valid report, in degrees.
   int32 raw_y = 2;
-  // Euler z angle
+  // Euler Z increment since the previous valid report, in degrees.
   int32 raw_z = 3;
-  // Rotation expressed as a normalized right-handed quaternion
+  // Absolute orientation as a normalized right-handed Hamilton quaternion.
+  // The first valid report has zero Euler increments; clients integrate the
+  // increments and wrap the resulting angles to (-180, 180].
   Quaternion quat = 4;
 }
 
@@ -242,11 +244,14 @@ service SpatialControllerDaemon {
   /// available, followed by every update reported by the device.
   rpc WatchPositionHealth(google.protobuf.Empty) returns (stream PositionHealth);
 
-  /// Runs the hard-iron calibration of the orientation module. The call
-  /// completes when the device reports that calibration finished. Only one
-  /// calibration may run at a time; a concurrent call fails with
+  /// Calibrates the orientation module (TLE493D + MLX90393 hard-iron offsets).
+  /// The call completes when the device reports that calibration finished.
+  /// Only one calibration may run at a time; a concurrent call fails with
   /// `ALREADY_EXISTS`.
   rpc CalibrateOrientationModule(google.protobuf.Empty) returns (CalibrationResult);
+  /// Calibrates the five-sensor position module (quiescent ADC offsets D1..D5)
+  /// and persists the resulting profile. Shares the single-calibration lock
+  /// and completion semantics with `CalibrateOrientationModule`.
   rpc CalibrateShiftModule(google.protobuf.Empty) returns (CalibrationResult);
 
   // Uploads calibration profile to the device

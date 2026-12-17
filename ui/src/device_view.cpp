@@ -10,6 +10,9 @@
 #include <QtMath>
 
 #include <algorithm>
+#include <cmath>
+
+#include "rotation_integrator.h"
 
 namespace {
 
@@ -85,6 +88,7 @@ DeviceView::DeviceView(QWidget *parent)
     m_animation.setInterval(16);
     connect(&m_animation, &QTimer::timeout, this, &DeviceView::animate);
     m_animation.start();
+    m_animationClock.start();
     m_trailClock.start();
 }
 
@@ -112,6 +116,14 @@ void DeviceView::setOnline(bool online)
     update();
 }
 
+void DeviceView::setStale(bool stale)
+{
+    if (m_stale == stale)
+        return;
+    m_stale = stale;
+    update();
+}
+
 void DeviceView::clearTrail()
 {
     m_trail.clear();
@@ -121,17 +133,25 @@ void DeviceView::clearTrail()
 
 void DeviceView::animate()
 {
-    constexpr double kFollow = 0.18;
-    const auto approach = [](double current, double target) {
-        return current + (target - current) * kFollow;
+    // Elapsed-time based exponential smoothing: alpha = 1 - exp(-dt / tau).
+    // This keeps the response consistent if the timer fires late or early.
+    const double dt = std::clamp(m_animationClock.restart() / 1000.0, 0.0, 0.1);
+    constexpr double kTau = 0.04;
+    const double alpha = 1.0 - std::exp(-dt / kTau);
+    const auto approach = [alpha](double current, double target) {
+        return current + (target - current) * alpha;
+    };
+    const auto approachAngle = [alpha](double current, double target) {
+        const double delta = wrapDegrees(target - current);
+        return wrapDegrees(current + delta * alpha);
     };
 
     m_currentPosition.x = approach(m_currentPosition.x, m_targetPosition.x);
     m_currentPosition.y = approach(m_currentPosition.y, m_targetPosition.y);
     m_currentPosition.z = approach(m_currentPosition.z, m_targetPosition.z);
-    m_currentRotation.x = approach(m_currentRotation.x, m_targetRotation.x);
-    m_currentRotation.y = approach(m_currentRotation.y, m_targetRotation.y);
-    m_currentRotation.z = approach(m_currentRotation.z, m_targetRotation.z);
+    m_currentRotation.x = approachAngle(m_currentRotation.x, m_targetRotation.x);
+    m_currentRotation.y = approachAngle(m_currentRotation.y, m_targetRotation.y);
+    m_currentRotation.z = approachAngle(m_currentRotation.z, m_targetRotation.z);
 
     if (m_hasData && m_trailClock.elapsed() >= 90) {
         m_trail.append(QPointF(m_currentPosition.x, m_currentPosition.y));
@@ -166,6 +186,11 @@ void DeviceView::paintEvent(QPaintEvent *event)
     painter.save();
     painter.setClipPath(panelPath);
     drawScene(painter, panel);
+    if (m_stale && m_hasData) {
+        // Dim the last known scene while keeping it visible; the HUD stays
+        // crisp and carries the STALE state pill.
+        painter.fillRect(panel, QColor(248, 250, 252, 150));
+    }
     painter.restore();
 
     painter.setPen(QPen(kPanelBorder, 1.0));
@@ -366,10 +391,11 @@ void DeviceView::drawMagnet(QPainter &painter, const QPointF &origin, double sca
     painter.setPen(QPen(QColor(8, 51, 68, 220), 1.2));
     painter.drawEllipse(top, radius, ellipseRadius);
 
-    // Orientation triad.
-    const double ax = m_currentRotation.x * M_PI * 0.75;
-    const double ay = m_currentRotation.y * M_PI * 0.75;
-    const double az = m_currentRotation.z * M_PI * 0.75;
+    // Orientation triad. Rotation samples are absolute Euler angles in
+    // degrees, integrated by the telemetry source from relative deltas.
+    const double ax = qDegreesToRadians(m_currentRotation.x);
+    const double ay = qDegreesToRadians(m_currentRotation.y);
+    const double az = qDegreesToRadians(m_currentRotation.z);
     const double axisLength = scale * 0.34;
 
     struct Axis {
@@ -419,7 +445,11 @@ void DeviceView::drawHud(QPainter &painter, const QRectF &panel)
     QString text;
     QColor fill;
     QColor textColor;
-    if (m_online) {
+    if (m_stale) {
+        text = QStringLiteral("STALE");
+        fill = QColor(254, 243, 199);
+        textColor = QColor(146, 64, 14);
+    } else if (m_online) {
         text = QStringLiteral("LIVE");
         fill = QColor(220, 252, 231);
         textColor = QColor(22, 101, 52);

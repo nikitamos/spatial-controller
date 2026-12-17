@@ -52,7 +52,12 @@ def test_raw_rotations(mock_socket: str) -> None:
             stream.cancel()
 
     assert len(rotations) == 3
-    assert all(rotation.raw_y == rotation.raw_x * 2 for rotation in rotations)
+    # The mock sends a zero delta first, then one degree around Z per sample.
+    assert all(
+        rotation.raw_x == 0 and rotation.raw_z == 0 for rotation in rotations
+    )
+    assert rotations[0].raw_y == 0
+    assert all(rotation.raw_y == 1 for rotation in rotations[1:])
     assert all(rotation.HasField("quat") for rotation in rotations)
     for rotation in rotations:
         q = rotation.quat

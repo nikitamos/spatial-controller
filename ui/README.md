@@ -173,47 +173,25 @@ Grpc and Protobuf modules (for example the Qt online installer) and configure;
 CMake prints `building the visualizer without the gRPC daemon transport` when
 they are missing. Direct HID and Demo modes are always available.
 
-## Next step: sensor diagnostics in the UI
+## Next step: faults and calibration in the UI
 
-The shift module already computes a rich health model
-(`SystemState`, per-sensor `SensorState`, fault/suspect/saturated masks,
-`verified`), but `contracts/daemon.proto` does not expose it yet. A small
-contract extension would let the UI colour S1–S5 and show real degradation:
+The daemon contract on `master` now exposes sensor faults through `WatchFaults`
+(states transitions, with the active set sent first) and `ActiveFaults`
+(snapshot), including faulted module/sensor identifiers and fault kinds
+(out of range, invalid data). It also exposes `CalibrateOrientationModule`,
+`CalibrateShiftModule`, calibration-profile upload/download and device reset;
+`SpatialClient` already wraps these RPCs.
 
-```proto
-enum SensorState {
-  SENSOR_STATE_INIT = 0;
-  SENSOR_STATE_OK = 1;
-  SENSOR_STATE_SUSPECT = 2;
-  SENSOR_STATE_FAULTED = 3;
-  SENSOR_STATE_RECOVERING = 4;
-}
+The visualizer does not consume them yet. The natural integration is:
 
-enum SystemState {
-  SYSTEM_STATE_INIT = 0;
-  SYSTEM_STATE_RUNNING = 1;
-  SYSTEM_STATE_DEGRADED = 2;
-  SYSTEM_STATE_FAILED = 3;
-}
+- subscribe to faults and feed `DeviceView::drawSensors()` so S1–S5 and the
+  TLE/MLX sensors reflect real state (for example cyan = OK, amber = faulted
+  suspect, red = active fault) instead of static colours;
+- show the active fault summary in the Telemetry card;
+- add calibration/profile controls that call the existing client wrappers.
 
-message Diagnostics {
-  SystemState system = 1;
-  repeated SensorState sensors = 2;
-  uint32 fault_mask = 3;
-  uint32 suspect_mask = 4;
-  uint32 saturated_mask = 5;
-  bool verified = 6;
-}
-
-service SpatialControllerDaemon {
-  // ...
-  rpc WatchDiagnostics(google.protobuf.Empty) returns (stream Diagnostics);
-}
-```
-
-`DeviceView::drawSensors()` would then take the sensor states and colour the
-pads (cyan = OK, amber = suspect/degraded, red = faulted), and the Telemetry
-card would show the system state instead of the placeholder note.
+The shift module still computes a richer health model than the contract
+exposes, so extended masks can be added later without changing this flow.
 
 ## Notes and limitations
 
@@ -222,10 +200,10 @@ card would show the system state instead of the placeholder note.
   deliberately inserts the Rust daemon and gRPC in between. This prototype
   follows the branch architecture (daemon → gRPC → Qt) and additionally offers
   a direct `hidraw` source for machines without the Qt Grpc modules.
-- The daemon contract does not expose the button bitfield or sensor health yet,
-  so those values only appear in direct HID mode (buttons) or remain
-  placeholders (health).
-- Calibration commands (feature reports) are not part of `daemon.proto` yet,
-  so the UI does not offer calibration controls.
+- The daemon contract does not expose the button bitfield yet, so buttons only
+  appear in direct HID mode. Faults and calibration/profile RPCs are part of
+  `daemon.proto` now, but the visualizer does not render or call them yet.
+- Calibration is implemented over gRPC, but the UI does not offer calibration
+  controls yet.
 - The log dock is hidden by default to keep the control panel compact; the
   **Logs** button and **View → Daemon log** action toggle it.

@@ -5,10 +5,7 @@
             "path": "device"
         },
         {
-            "path": "docking"
-        },
-        {
-            "path": "hid"
+            "path": "."
         }
     ],
     "settings": {
@@ -25,5 +22,5 @@
             "Infineon",
             "defmt"
         ]
-    } 
+    }
 }

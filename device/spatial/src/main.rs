@@ -17,7 +17,7 @@ use panic_probe as _;
 
 // use embedded_hal::Pwm;
 
-use spatial::orientation::{OrientationModule, OrientationModuleConfig};
+use spatial::orientation::{MlxSensor, OrientationModule, OrientationModuleConfig};
 use spatial::status::{StatusModule, StatusModuleBuilder};
 use spatial::usb::{UsbHidProvider, UsbHidProviderBuilder};
 use spatial::{Module, ModuleBuilder, ModuleCollection, init_module};
@@ -64,46 +64,20 @@ async fn main(spawner: Spawner) {
     i2c_cfg.scl_pullup = false;
     i2c_cfg.sda_pullup = false;
 
-    #[allow(static_mut_refs)]
-    // SAFETY: references to mutable statics and pointers are created only here
-    let tle = {
-        let i2c = I2c::new_blocking(p.I2C1, p.PB6, p.PB7, i2c_cfg);
-        static mut REG_MAP: [u8; W2B6::REG_MAP_SIZE] = [0; W2B6::REG_MAP_SIZE];
-        static VTABLE: I2cInterfaceVTable<EmbassyI2c> = I2cInterfaceVTable::new();
-        static mut I2_IFACE: Option<I2cInterface<EmbassyI2c>> = None;
-        let i2c = unsafe { I2_IFACE.insert(I2cInterface::new(i2c)) };
-        let mut sensor = Tlx493d::new(W2B6::A0, unsafe { &mut REG_MAP }, i2c, &VTABLE).unwrap();
-        sensor
-            .set_sensitivity(tle493d::SensitivityType::ShortRange)
-            .unwrap();
-        sensor
-    };
+    let i2c = I2c::new_blocking(p.I2C1, p.PB6, p.PB7, i2c_cfg);
+    // SAFETY: this function is called only here, exactly once
+    let tle = unsafe { init_tle(i2c) };
 
     // ===== MLX90393 on I2C2 (PB10 = SCL, PB9 = SDA) =====
-    let mut mlx = {
+    let mut orientation_sensors = tle.and_then(move |tle| {
         let mut cfg = i2c::Config::default();
         cfg.frequency = Hertz::khz(100);
         cfg.scl_pullup = false;
         cfg.sda_pullup = false;
         let mut i2c = I2c::new_blocking(p.I2C2, p.PB10, p.PB9, cfg);
-
-        let mut mlx = mlx90393::MLX90393::new(
-            i2c,
-            mlx90393::constants::DeviceAddress::A1_1_A0_0,
-            Delay,
-            true,
-            true,
-            true,
-            true,
-            None::<Input<'static>>,
-        );
-        mlx.init_device().unwrap();
-        mlx.set_gain(0).unwrap();
-        mlx.set_resolution(1, 1, 1).unwrap();
-        mlx.set_over_sampling(2).unwrap();
-        mlx.set_digital_filter(3).unwrap();
-        mlx
-    };
+        let mut mlx = init_mlx(i2c)?;
+        Ok((tle, mlx))
+    });
 
     // ===== USB setup =====
 
@@ -144,7 +118,7 @@ async fn main(spawner: Spawner) {
 
     let button = ExtiInput::new(p.PA0, p.EXTI0, embassy_stm32::gpio::Pull::Up, Irqs);
 
-    let modules = create_modules(&mut usb_builder, tle, mlx, button);
+    let modules = create_modules(&mut usb_builder, orientation_sensors, button);
 
     let mut dev = usb_builder.build();
     debug!("buffer usage: {}", dev.buffer_usage());
@@ -153,10 +127,48 @@ async fn main(spawner: Spawner) {
     // x.run
 }
 
+/// SAFETY: this function must be called no more than once during the whole lifespan of the program
+#[inline(always)]
+unsafe fn init_tle(i2c: EmbassyI2c) -> spatial::Result<Tlx493d<'static, EmbassyI2c>> {
+    #[allow(static_mut_refs)]
+    // SAFETY: this function is called once, hence only one mutable reference to each static is created
+    {
+        static mut REG_MAP: [u8; W2B6::REG_MAP_SIZE] = [0; W2B6::REG_MAP_SIZE];
+        static VTABLE: I2cInterfaceVTable<EmbassyI2c> = I2cInterfaceVTable::new();
+        static mut I2_IFACE: Option<I2cInterface<EmbassyI2c>> = None;
+
+        let i2c = unsafe { I2_IFACE.insert(I2cInterface::new(i2c)) };
+        let mut sensor = Tlx493d::new(W2B6::A0, unsafe { &mut REG_MAP }, i2c, &VTABLE)?;
+        sensor.set_sensitivity(tle493d::SensitivityType::ShortRange)?;
+        Ok(sensor)
+    }
+}
+
+fn init_mlx(i2c: EmbassyI2c) -> spatial::Result<MlxSensor<EmbassyI2c>> {
+    let mut mlx = mlx90393::MLX90393::new(
+        i2c,
+        mlx90393::constants::DeviceAddress::A1_1_A0_0,
+        Delay,
+        true,
+        true,
+        true,
+        true,
+        None::<Input<'static>>,
+    );
+    mlx.init_device()?;
+    mlx.set_gain(0)?;
+    mlx.set_resolution(1, 1, 1)?;
+    mlx.set_over_sampling(2)?;
+    mlx.set_digital_filter(3)?;
+    Ok(mlx)
+}
+
 fn create_modules(
     usb_builder: &mut Builder<'static, Driver>,
-    tle: Tlx493d<'static, EmbassyI2c>,
-    mlx: spatial::orientation::MlxSensor<EmbassyI2c>,
+    orientation_sensors: spatial::Result<(
+        Tlx493d<'static, EmbassyI2c>,
+        spatial::orientation::MlxSensor<EmbassyI2c>,
+    )>,
     btn: ExtiInput<'static, Async>,
 ) -> impl ModuleCollection + use<> {
     let hid_module = init_module!(
@@ -166,10 +178,15 @@ fn create_modules(
     );
 
     let sink = hid_module.comm();
+    let orientation_config =
+        orientation_sensors.map(|(tle, mlx)| OrientationModuleConfig::new(sink, tle, mlx, btn));
+    if let Err(ref e) = orientation_config {
+        defmt::error!("failed to initialize orientation module: {}", Display2Format(e));
+    }
 
     init_module!(
         hid_module,;
-        OrientationModule<EmbassyI2c, EmbassyI2c> : OrientationModuleConfig::new(sink, tle, mlx, btn),
+        Option<OrientationModule<EmbassyI2c, EmbassyI2c>> : orientation_config.ok(),
         StatusModule<'static, Driver> : StatusModuleBuilder::new(usb_builder, sink),
     )
 }

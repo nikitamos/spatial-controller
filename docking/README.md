@@ -18,12 +18,13 @@ fault and calibration reports.
 | 1 | device → host | input | `nav::Position` | `x`, `y`, `z`: `i16`, raw position counts |
 | 2 | device → host | input | `nav::Rotation` | `rx`, `ry`, `rz`: `i16`, rotation increment since the previous report, degrees |
 | 3 | device → host | input | `nav::Buttons` | `u32` bit field, one bit per button |
-| 4 | device → host | input | `nav::RawRotationMeasurements` | `tle_x/y/z`, `mlx_x/y/z`: `f32`, magnetic flux in mT |
+| 4 | device → host | input | `nav::RawRotationMeasurements` | `tle_x/y/z`, `mlx_x/y/z`: `f32`, magnetic flux in mT; `timestamp_micros`: `u64`, microseconds since boot |
 | 5 | device → host | input | `fault::Fault` | fault record, see below |
 | 6 | host → device | output | `calibration::CalibrationRequest` | `module`: `u8`, starts calibration |
 | 7 | device → host | input | `calibration::CalibrationFinished` | `module`, `status`: `u8`, calibration outcome |
 
-All reports are 32 bytes or less (`INPUT_BUFFER_SIZE`).
+All reports fit in the 48-byte report buffers (`INPUT_BUFFER_SIZE` /
+`OUTPUT_BUFFER_SIZE`).
 
 ## Fault report (report ID 5)
 

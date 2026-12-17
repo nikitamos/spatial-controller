@@ -19,11 +19,11 @@
             "CFLAGS": "-I/usr/arm-none-eabi/include/"
         },
         "rust-analyzer.linkedProjects": [
-            "${workspaceFolder:device}/Cargo.toml"
+            "Cargo.toml"
         ],
         "cSpell.words": [
             "Infineon",
             "defmt"
         ]
-    }
+    } 
 }

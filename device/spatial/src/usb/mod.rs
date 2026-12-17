@@ -22,8 +22,8 @@ use crate::{Module, ModuleBuilder, StaticStorage};
 
 /// Determines the size of the buffer used by IN endpoints
 /// This corresponds to the maximal descriptor length
-pub const INPUT_BUFFER_SIZE: usize = 32;
-pub const OUTPUT_BUFFER_SIZE: usize = 32;
+pub const INPUT_BUFFER_SIZE: usize = 48;
+pub const OUTPUT_BUFFER_SIZE: usize = 48;
 pub const REPORT_DESCRIPTOR_SIZE: usize = 512;
 type InputBuffer = [u8; INPUT_BUFFER_SIZE];
 type OutputBuffer = [u8; OUTPUT_BUFFER_SIZE];
@@ -74,7 +74,7 @@ impl Default for UsbHidSink {
 impl UsbHidSink {
     /// Sends value to the host
     pub fn send<T: HidReport>(&self, val: T) {
-        let mut buf = InputBuffer::default();
+        let mut buf = [0; INPUT_BUFFER_SIZE];
         let packet = HidReportPacket::from(val);
         let bytes = packet.wire_bytes();
         if bytes.len() >= INPUT_BUFFER_SIZE - 1 {

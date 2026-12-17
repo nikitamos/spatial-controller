@@ -3,7 +3,8 @@
 
 The cradle carries two magnetometers, a TLE493D and an MLX90393. For a set of
 poses (yaw, pitch, roll) the ``record`` command averages both sensors and
-appends them to a JSON file. ``evaluate`` runs a leave-one-out
+appends them to a JSON file. ``sweep`` records a continuous rotation around
+pitch as a row of poses at a fixed yaw. ``evaluate`` runs a leave-one-out
 nearest-neighbour recovery over the combined measurement, and ``predict`` does
 the same recovery live against the running daemon.
 
@@ -22,6 +23,7 @@ Conventions
 Typical use::
 
     uv run python scripts/field_map.py record field_map.json
+    uv run python scripts/field_map.py sweep field_map.json --yaw 0
     uv run python scripts/field_map.py evaluate field_map.json
     uv run python scripts/field_map.py predict field_map.json
 
@@ -159,6 +161,16 @@ def _parse_sensors(text: str) -> tuple[str, ...]:
     return names
 
 
+def _positive_int(value: str) -> int:
+    try:
+        number = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("must be an integer") from exc
+    if number < 2:
+        raise argparse.ArgumentTypeError("must be at least 2")
+    return number
+
+
 # ===== data file handling =====
 
 
@@ -187,7 +199,8 @@ def load_map(path: Path) -> dict:
 
 
 def save_map(path: Path, data: dict) -> None:
-    data["meta"]["updated"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    meta = data.setdefault("meta", {})
+    meta["updated"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(data, indent=2) + "\n")
     os.replace(tmp, path)
@@ -431,6 +444,367 @@ def cmd_record(args: argparse.Namespace) -> int:
     return 0
 
 
+# ===== sweep =====
+def cmd_sweep(args: argparse.Namespace) -> int:
+    """Record a continuous rotation sweep into a 2D (yaw x pitch) map.
+
+    Samples are binned by **cumulative arc length in the whitened field
+    space**, not by time. This handles the natural way a human rotates a
+    ball: pauses to re-grip, variable speed, brief hesitations. During a
+    pause the field barely changes, so arc length does not grow and no
+    bins are consumed. During a rapid rotation, arc length grows
+    proportionally to the actual motion.
+
+    Protocol:
+      1. User places the ball at (yaw, pitch=0, roll=0), presses Enter.
+      2. Script settles for args.settle seconds, records B_start and noise.
+      3. User rotates ~360 deg around pitch, pausing if needed. Press Ctrl-C
+         when done.
+      4. Script trims leading reaction time, computes cumulative arc length
+         with pause suppression, and bins uniformly by arc length.
+      5. Validation: end field should be near B_start. If not, the script
+         warns and asks before writing.
+    """
+    path = Path(args.file)
+    data = load_map(path) if path.exists() else _new_file()
+    sensors = ALL_SENSORS
+    axis = args.axis
+
+    print(f"sweep: yaw={args.yaw:g} deg, axis={axis}, bins={args.bins}")
+    print(f"   file={path}, {len(data['poses'])} existing poses")
+    existing = _available_sensors(data["poses"])
+    if data["poses"] and set(existing) != set(ALL_SENSORS):
+        print(
+            "warning: this file has only "
+            f"{', '.join(existing) or 'no'} sensor data in its existing "
+            "poses; auto evaluation will ignore the other sensor. "
+            "Start a new file for a two-sensor map."
+        )
+    print(f"   place the ball at yaw={args.yaw:g}, pitch=0, roll=0")
+    input("   press Enter when ready to record the start position... ")
+
+    with SpatialClient(args.socket) as client:
+        client.wait_ready()
+        stream = client.rotation_magnetic_field()
+        stream_iter = iter(stream)
+        try:
+            # ---- Phase 1: settle ----
+            print(f"settling for {args.settle:g} s...")
+            settle_samples: list[tuple[int, SensorFields]] = []
+            first_ts: int | None = None
+            while True:
+                try:
+                    m = next(stream_iter)
+                except StopIteration:
+                    print("stream ended unexpectedly", file=sys.stderr)
+                    return 1
+                fields = _field_from_measurement(m)
+                if not all(_valid(fields[name]) for name in sensors):
+                    continue
+                ts = m.timestamp_micros
+                if first_ts is None:
+                    first_ts = ts
+                settle_samples.append((ts, fields))
+                if (ts - first_ts) / 1e6 >= args.settle and len(settle_samples) >= 10:
+                    break
+                if (ts - first_ts) / 1e6 > args.settle * 3:
+                    print(
+                        f"warning: settle extended to "
+                        f"{(ts - first_ts) / 1e6:.1f} s "
+                        f"({len(settle_samples)} samples)",
+                        file=sys.stderr,
+                    )
+                    break
+
+            if not settle_samples:
+                print("no valid samples during settle", file=sys.stderr)
+                return 1
+
+            means_start = {
+                name: _mean([f[name] for _, f in settle_samples])
+                for name in sensors
+            }
+            stds_start = {
+                name: _std([f[name] for _, f in settle_samples], means_start[name])
+                for name in sensors
+            }
+            SIGMA_FLOOR = 0.01
+            sigma: NoiseSigma = {
+                name: tuple(
+                    max(stds_start[name][a], SIGMA_FLOOR) for a in range(3)
+                )
+                for name in sensors
+            }
+
+            print(f"start field: {_fmt_sensors(means_start, sensors)}")
+            print(
+                "start sigma: "
+                + "  ".join(f"{n} {_fmt(stds_start[n])}" for n in sensors)
+            )
+
+            # Noise floor for pause detection: median distance between
+            # consecutive settle samples.
+            settle_d: list[float] = []
+            for i in range(1, len(settle_samples)):
+                settle_d.append(
+                    _weighted_distance(
+                        settle_samples[i][1], settle_samples[i - 1][1],
+                        sensors, sigma,
+                    )
+                )
+            settle_d.sort()
+            d_noise = settle_d[len(settle_d) // 2] if settle_d else 0.1
+            D_PAUSE = 3.0 * d_noise
+            print(
+                f"distance noise: {d_noise:.2f} sigma  ->  pause threshold "
+                f"{D_PAUSE:.2f} sigma"
+            )
+
+            # ---- Phase 2: sweep ----
+            print(f"\n>>> GO!  rotate the ball ~360 deg around {axis}  <<<")
+            print("    pauses to re-grip are OK. Ctrl-C when done.")
+
+            sweep_samples: list[tuple[int, SensorFields]] = []
+            max_dist = 0.0
+            sweep_first_ts: int | None = None
+            stop_reason = "user_stop"
+
+            try:
+                while True:
+                    try:
+                        m = next(stream_iter)
+                    except StopIteration:
+                        print("\nstream ended unexpectedly", file=sys.stderr)
+                        stop_reason = "stream_end"
+                        break
+                    fields = _field_from_measurement(m)
+                    if not all(_valid(fields[name]) for name in sensors):
+                        continue
+                    ts = m.timestamp_micros
+                    if sweep_first_ts is None:
+                        sweep_first_ts = ts
+                    sweep_samples.append((ts, fields))
+                    dist = _weighted_distance(fields, means_start, sensors, sigma)
+                    max_dist = max(max_dist, dist)
+                    elapsed = (ts - sweep_first_ts) / 1e6
+                    if elapsed > args.max_duration:
+                        print(
+                            f"\nwarning: max_duration {args.max_duration:g} s "
+                            "reached",
+                            file=sys.stderr,
+                        )
+                        stop_reason = "max_duration"
+                        break
+                    if len(sweep_samples) % 50 == 0:
+                        print(
+                            f"    {elapsed:5.1f} s  "
+                            f"{len(sweep_samples):4d} samples  "
+                            f"dist={dist:6.1f}  ",
+                            end="\r",
+                            flush=True,
+                        )
+            except KeyboardInterrupt:
+                print("\ninterrupted by user")
+                stop_reason = "user_stop"
+
+            print()
+
+            if not sweep_samples:
+                print("no samples collected", file=sys.stderr)
+                return 1
+
+            # ---- Phase 3: trim leading reaction time ----
+            START_TRIM_SIGMA = 5.0
+            first_motion = 0
+            for i, (_, f) in enumerate(sweep_samples):
+                if (
+                    _weighted_distance(f, means_start, sensors, sigma)
+                    > START_TRIM_SIGMA
+                ):
+                    first_motion = max(0, i - 1)
+                    break
+            motion = sweep_samples[first_motion:]
+            if len(motion) < 10:
+                print(
+                    f"motion has only {len(motion)} samples; sweep too short",
+                    file=sys.stderr,
+                )
+                return 1
+
+            # ---- Phase 4: arc length with pause suppression ----
+            arc: list[float] = [0.0]
+            for i in range(1, len(motion)):
+                d = _weighted_distance(
+                    motion[i][1], motion[i - 1][1], sensors, sigma
+                )
+                if d < D_PAUSE:
+                    d = 0.0
+                arc.append(arc[-1] + d)
+
+            # Trim trailing pause samples: those that did not grow the arc.
+            last_motion_idx = len(arc) - 1
+            while (
+                last_motion_idx > 0
+                and arc[last_motion_idx] == arc[last_motion_idx - 1]
+            ):
+                last_motion_idx -= 1
+            motion = motion[: last_motion_idx + 1]
+            arc = arc[: last_motion_idx + 1]
+
+            total_arc = arc[-1]
+            if total_arc <= 0.0:
+                print("no motion detected in sweep", file=sys.stderr)
+                return 1
+
+            # ---- Phase 5: validate return to start ----
+            end_to_start = _weighted_distance(
+                motion[-1][1], means_start, sensors, sigma
+            )
+            ratio = end_to_start / max_dist if max_dist > 0 else float("inf")
+
+            print(
+                f"motion: {len(motion)} samples, "
+                f"total arc {total_arc:.1f} sigma"
+            )
+            print(
+                f"end->start: {end_to_start:.1f} sigma  "
+                f"(max dist: {max_dist:.1f} sigma, ratio {ratio:.2f})"
+            )
+
+            if ratio > 0.4:
+                print(
+                    f"warning: end field is {ratio * 100:.0f}% of max deviation "
+                    "from start. The sweep may not have completed a full 360 "
+                    "deg rotation.",
+                    file=sys.stderr,
+                )
+                ans = input(
+                    "  write the poses anyway? (Enter=no, y=yes): "
+                ).strip().lower()
+                if ans != "y":
+                    print("  aborted, file unchanged")
+                    return 1
+
+            # ---- Phase 6: bin by arc length ----
+            n_bins = args.bins
+            bins: list[list[SensorFields]] = [[] for _ in range(n_bins)]
+            for i, (_, f) in enumerate(motion):
+                frac = arc[i] / total_arc
+                idx = min(n_bins - 1, max(0, int(frac * n_bins)))
+                bins[idx].append(f)
+
+            sweep_id = (
+                f"{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')}"
+                f"_yaw{args.yaw:g}_{axis}"
+            )
+
+            empty_bins = 0
+            sample_counts: list[int] = []
+            new_poses: list[dict] = []
+            pose_index = len(data["poses"]) + 1
+
+            for i, samples_in_bin in enumerate(bins):
+                if not samples_in_bin:
+                    empty_bins += 1
+                    continue
+                pitch_deg = (i + 0.5) * 360.0 / n_bins
+                means = {
+                    name: _mean([f[name] for f in samples_in_bin])
+                    for name in sensors
+                }
+                stds = {
+                    name: _std([f[name] for f in samples_in_bin], means[name])
+                    for name in sensors
+                }
+                pose: dict = {
+                    "index": pose_index,
+                    "yaw_deg": float(args.yaw),
+                    "pitch_deg": pitch_deg,
+                    "roll_deg": 0.0,
+                    "n": len(samples_in_bin),
+                    "source": "sweep",
+                    "sweep_id": sweep_id,
+                    "sensors": {
+                        name: {
+                            "mean_mt": [round(c, 6) for c in means[name]],
+                            "std_mt": [round(c, 6) for c in stds[name]],
+                            "norm_mt": round(_norm(means[name]), 6),
+                        }
+                        for name in sensors
+                    },
+                    "timestamp": datetime.now(timezone.utc).isoformat(
+                        timespec="seconds"
+                    ),
+                }
+                pose["mean_mt"] = pose["sensors"]["mlx"]["mean_mt"]
+                pose["std_mt"] = pose["sensors"]["mlx"]["std_mt"]
+                pose["norm_mt"] = pose["sensors"]["mlx"]["norm_mt"]
+                new_poses.append(pose)
+                pose_index += 1
+                sample_counts.append(len(samples_in_bin))
+
+            if not new_poses:
+                print("no usable bins", file=sys.stderr)
+                return 1
+
+            sweep_meta = {
+                "sweep_id": sweep_id,
+                "yaw_deg": float(args.yaw),
+                "axis": axis,
+                "bins": n_bins,
+                "poses_written": len(new_poses),
+                "empty_bins": empty_bins,
+                "stop_reason": stop_reason,
+                "return_ratio": round(ratio, 3),
+                "end_to_start_sigma": round(end_to_start, 2),
+                "max_dist_sigma": round(max_dist, 2),
+                "total_arc_sigma": round(total_arc, 1),
+                "pause_threshold_sigma": round(D_PAUSE, 2),
+                "samples_per_bin": {
+                    "min": min(sample_counts),
+                    "median": sorted(sample_counts)[len(sample_counts) // 2],
+                    "max": max(sample_counts),
+                },
+                "notes": (
+                    "Bins are assigned by cumulative arc length in whitened "
+                    "field space, not by time. Pauses do not consume bins. "
+                    "pitch_deg is a proxy for true angle; nonlinearity of "
+                    "|dB/dtheta| means bin centers are not uniformly spaced "
+                    "in true angle. This does not affect NN lookup."
+                ),
+                "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            }
+
+            data["poses"].extend(new_poses)
+            data.setdefault("meta", {}).setdefault("sweeps", []).append(sweep_meta)
+            save_map(path, data)
+
+            print(
+                f"wrote {len(new_poses)} poses ({empty_bins} empty bins) "
+                f"to {path}"
+            )
+            print(
+                f"   samples/bin: min={min(sample_counts)}, "
+                f"median={sweep_meta['samples_per_bin']['median']}, "
+                f"max={max(sample_counts)}"
+            )
+            if empty_bins > max(3, n_bins * 0.1):
+                print(
+                    f"warning: {empty_bins}/{n_bins} empty bins — rotation "
+                    "may be too fast, or rate too low",
+                    file=sys.stderr,
+                )
+            return 0
+
+        except KeyboardInterrupt:
+            print("\naborted")
+            return 130
+        finally:
+            cancel = getattr(stream, "cancel", None)
+            if cancel is not None:
+                cancel()
+
+
 # ===== evaluation =====
 
 
@@ -484,10 +858,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
     sigma = _sensor_noise(poses, sensors)
     labels = ", ".join(SENSOR_LABELS[name] for name in sensors)
 
-    print(
-        f"{len(poses)} poses, leave-one-out nearest neighbour "
-        f"using {labels}"
-    )
+    print(f"{len(poses)} poses, leave-one-out nearest neighbour using {labels}")
     print(
         "  noise (median per-pose std): "
         + ", ".join(f"{name} {_fmt(sigma[name])} mT" for name in sensors)
@@ -630,6 +1001,44 @@ def _build_parser() -> argparse.ArgumentParser:
     record.add_argument("--settle", type=float, default=1.0)
     _add_socket(record)
     record.set_defaults(func=cmd_record)
+
+    sweep = sub.add_parser(
+        "sweep", help="record a continuous pitch sweep as a row of the map"
+    )
+    sweep.add_argument("file", nargs="?", default=DEFAULT_FILE)
+    sweep.add_argument(
+        "--yaw",
+        type=float,
+        required=True,
+        help="yaw angle for this sweep, degrees",
+    )
+    sweep.add_argument(
+        "--axis",
+        choices=("pitch",),
+        default="pitch",
+        help="axis to sweep (default: pitch; roll sweeps are not supported yet)",
+    )
+    sweep.add_argument(
+        "--bins",
+        type=_positive_int,
+        default=120,
+        help="number of pitch bins (default: 120; ~3 deg/bin at 360 deg)",
+    )
+    sweep.add_argument(
+        "--settle",
+        type=float,
+        default=1.5,
+        help="settle time at start position, seconds (default: 1.5)",
+    )
+ 
+    sweep.add_argument(
+        "--max-duration",
+        type=float,
+        default=60.0,
+        help="maximum sweep duration, seconds (default: 60.0)",
+    )
+    _add_socket(sweep)
+    sweep.set_defaults(func=cmd_sweep)
 
     evaluate = sub.add_parser("evaluate", help="leave-one-out pose recovery error")
     evaluate.add_argument("file", nargs="?", default=DEFAULT_FILE)

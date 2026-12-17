@@ -4,6 +4,7 @@
 #include "hid/rdf/descriptor.hpp"
 #include "hid/rdf/global_items.hpp"
 #include "hid/rdf/main_items.hpp"
+#include "hid/rdf/unit.hpp"
 #include "hid/report.hpp"
 #include <cstdint>
 #include <iomanip>
@@ -161,6 +162,7 @@ constexpr auto controller_report_desc = descriptor(
       input::absolute_variable()
     ),
     collection::application(
+      usage_page<sensor>(),
       report_id(4),
       logical_full_range<uint32_t>,
       magnetometer,
@@ -170,6 +172,14 @@ constexpr auto controller_report_desc = descriptor(
       // usage(sensor::DATA_FIELD_MAGNETIC_FLUX_Z_AXIS),
       report_size(32),
       report_count(6),
+      input::absolute_variable(),
+      // Timestamp in microseconds since boot (64-bit).
+      logical_full_range<uint32_t>,
+      usage(sensor::DATA_FIELD_TIMESTAMP),
+      unit::second::unit_item(),
+      unit::second::exponent_item(-6),
+      report_size(64),
+      report_count(1),
       input::absolute_variable()
     ),
     fault_report,

@@ -2,10 +2,10 @@
 
 use std::{path::Path, process::exit, time::Duration};
 
-use docking::reports::{
+use docking::{constants::ORIENTATION_DELAY, reports::{
     fault::{Module as FaultModule, RotationSensor},
     nav::{Position, RawRotationMeasurements, Rotation},
-};
+}};
 
 use crate::{
     Controller, FaultEvent,
@@ -21,7 +21,9 @@ pub async fn serve(path: impl AsRef<Path>) -> std::io::Result<()> {
     let path = path.as_ref();
     let state = DaemonState::new();
 
-    let (ctrl, _join) = match Controller::serve(Duration::from_millis(20)) {
+    let poll_interval = ORIENTATION_DELAY;
+
+    let (ctrl, _join) = match Controller::serve(Duration::from_millis(poll_interval * 7 / 8)) {
         Ok(x) => {
             tracing::info!("controller connected");
             x
@@ -59,6 +61,7 @@ pub fn raw_rotation_measurement(
         mlx_x,
         mlx_y,
         mlx_z,
+        timestamp_micros,
     }: RawRotationMeasurements,
 ) -> RotationMeasurement {
     RotationMeasurement {
@@ -68,7 +71,7 @@ pub fn raw_rotation_measurement(
         mlx_x,
         mlx_y,
         mlx_z,
-        timestamp_micros: 0,
+        timestamp_micros,
     }
 }
 

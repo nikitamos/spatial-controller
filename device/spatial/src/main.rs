@@ -128,8 +128,8 @@ async fn main(spawner: Spawner) {
 
     let mut usb_builder = unsafe {
         static mut CONFIG_BUF: [u8; 256] = [0; 256];
-        static mut BOS_BUF: [u8; 256] = [0; 256];
-        static mut CTRL_BUF: [u8; 64] = [0; 64];
+        static mut BOS_BUF: [u8; 512] = [0; 512];
+        static mut CTRL_BUF: [u8; 48] = [0; 48];
         Builder::new(
             driver,
             config,

@@ -202,6 +202,7 @@ async fn fetch_readings<I: I2c + 'static, M: I2c + 'static>(
         // tle_fault.update(sender, (!b.is_finite()).then_some(FaultKind::InvalidData));
 
         if send_raw {
+            let now = Instant::now();
             defmt::debug!("Sending raw measurement");
             let mlx = mlx_field;
             sender.send(RawRotationMeasurements {
@@ -211,6 +212,7 @@ async fn fetch_readings<I: I2c + 'static, M: I2c + 'static>(
                 mlx_x: mlx.x,
                 mlx_y: mlx.y,
                 mlx_z: mlx.z,
+                timestamp_micros: now.as_micros()
             });
         }
         let f = ALPHA * b + prev_smoothed * (1.0 - ALPHA);

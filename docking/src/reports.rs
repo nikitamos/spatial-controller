@@ -70,6 +70,7 @@ pub mod nav {
         pub mlx_x: f32,
         pub mlx_y: f32,
         pub mlx_z: f32,
+        pub timestamp_micros: u64,
     }
     impl HidReport for RawRotationMeasurements {
         const REPORT_ID: u8 = 4;
@@ -421,4 +422,4 @@ mod de {
 }
 
 pub use de::{DeserializedReport, deserialize_report};
-pub const REPORT_BUFFER_SIZE: usize = 32;
+pub const REPORT_BUFFER_SIZE: usize = 48;

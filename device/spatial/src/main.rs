@@ -4,6 +4,7 @@
 use defmt::*;
 use embassy_executor::Spawner;
 use embassy_futures::join::{join, join3};
+use embassy_stm32::adc::{Adc, AdcChannel, AnyAdcChannel};
 use embassy_stm32::exti::{self, ExtiInput};
 use embassy_stm32::gpio::Input;
 use embassy_stm32::i2c::I2c;
@@ -18,6 +19,7 @@ use panic_probe as _;
 // use embedded_hal::Pwm;
 
 use spatial::orientation::{MlxSensor, OrientationModule, OrientationModuleConfig};
+use spatial::shift::{ShiftModule, ShiftModuleConfig};
 use spatial::status::{StatusModule, StatusModuleBuilder};
 use spatial::usb::{UsbHidProvider, UsbHidProviderBuilder};
 use spatial::{Module, ModuleBuilder, ModuleCollection, init_module};
@@ -58,6 +60,16 @@ async fn main(spawner: Spawner) {
         config.rcc.sys = Sysclk::PLL1_P;
     }
     let p = embassy_stm32::init(config);
+
+    let adc = Adc::new(p.ADC1);
+    // 2x2 square with a 10 mm side, plus the central sensor for Z.
+    let hall: [AnyAdcChannel<'static, peripherals::ADC1>; 5] = [
+        p.PA0.degrade_adc(), // 0: top-left
+        p.PA7.degrade_adc(), // 1: top-right
+        p.PA5.degrade_adc(), // 2: bottom-left
+        p.PA6.degrade_adc(), // 3: bottom-right
+        p.PA1.degrade_adc(), // 4: centre (Z)
+    ];
 
     let mut i2c_cfg = i2c::Config::default();
     i2c_cfg.frequency = Hertz::khz(400);
@@ -116,9 +128,11 @@ async fn main(spawner: Spawner) {
         )
     };
 
-    let button = ExtiInput::new(p.PA0, p.EXTI0, embassy_stm32::gpio::Pull::Up, Irqs);
+    // PA0 is ADC1_IN0 for Hall sensor D1, so the orientation button uses the
+    // free PB0 pin (also on EXTI line 0).
+    let button = ExtiInput::new(p.PB0, p.EXTI0, embassy_stm32::gpio::Pull::Up, Irqs);
 
-    let modules = create_modules(&mut usb_builder, orientation_sensors, button);
+    let modules = create_modules(&mut usb_builder, orientation_sensors, button, adc, hall);
 
     let mut dev = usb_builder.build();
     debug!("buffer usage: {}", dev.buffer_usage());
@@ -170,6 +184,8 @@ fn create_modules(
         spatial::orientation::MlxSensor<EmbassyI2c>,
     )>,
     btn: ExtiInput<'static, Async>,
+    adc: Adc<'static, peripherals::ADC1>,
+    hall: [AnyAdcChannel<'static, peripherals::ADC1>; 5],
 ) -> impl ModuleCollection + use<> {
     let hid_module = init_module!(
         UsbHidProvider<'static, Driver, {spatial::usb::INPUT_BUFFER_SIZE}, {spatial::usb::OUTPUT_BUFFER_SIZE}> :
@@ -187,6 +203,7 @@ fn create_modules(
     init_module!(
         hid_module,;
         Option<OrientationModule<EmbassyI2c, EmbassyI2c>> : orientation_config.ok(),
+        ShiftModule : ShiftModuleConfig::new(sink, adc, hall),
         StatusModule<'static, Driver> : StatusModuleBuilder::new(usb_builder, sink),
     )
 }

@@ -8,6 +8,7 @@ use embedded_hal::i2c::I2c;
 pub mod encoder;
 pub mod magnetometer;
 pub mod orientation;
+pub mod shift;
 pub mod status;
 pub mod usb;
 

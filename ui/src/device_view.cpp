@@ -15,17 +15,17 @@ namespace {
 
 constexpr double kIso = 0.8660254037844386; // cos(30 deg)
 
-const QColor kBackgroundTop(13, 20, 30);
-const QColor kBackgroundBottom(7, 11, 17);
-const QColor kPanelBorder(28, 40, 54);
-const QColor kPlateTop(32, 47, 64);
-const QColor kPlateBottom(19, 29, 41);
-const QColor kAccent(34, 211, 238);
-const QColor kAxisX(255, 107, 107);
-const QColor kAxisY(74, 222, 128);
-const QColor kAxisZ(56, 189, 248);
-const QColor kSensor(56, 189, 248);
-const QColor kMuted(122, 141, 160);
+const QColor kBackgroundTop(255, 255, 255);
+const QColor kBackgroundBottom(235, 241, 247);
+const QColor kPanelBorder(205, 216, 229);
+const QColor kPlateTop(230, 237, 245);
+const QColor kPlateBottom(203, 213, 225);
+const QColor kAccent(14, 116, 144);
+const QColor kAxisX(198, 40, 40);
+const QColor kAxisY(46, 125, 50);
+const QColor kAxisZ(21, 101, 192);
+const QColor kSensor(3, 105, 161);
+const QColor kMuted(100, 116, 139);
 
 QPointF project(const QPointF &origin, double scale, double x, double y, double z)
 {
@@ -152,7 +152,7 @@ void DeviceView::paintEvent(QPaintEvent *event)
     painter.setRenderHint(QPainter::Antialiasing, true);
     painter.setRenderHint(QPainter::TextAntialiasing, true);
 
-    painter.fillRect(rect(), QColor(8, 12, 18));
+    painter.fillRect(rect(), QColor(244, 247, 251));
 
     const QRectF panel = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
     QPainterPath panelPath;
@@ -182,8 +182,8 @@ void DeviceView::drawScene(QPainter &painter, const QRectF &panel)
 
     // Ambient glow behind the device.
     QRadialGradient glow(origin, scale * 2.4);
-    glow.setColorAt(0.0, QColor(34, 211, 238, 26));
-    glow.setColorAt(1.0, QColor(34, 211, 238, 0));
+    glow.setColorAt(0.0, QColor(14, 116, 144, 24));
+    glow.setColorAt(1.0, QColor(14, 116, 144, 0));
     painter.setPen(Qt::NoPen);
     painter.setBrush(glow);
     painter.drawEllipse(origin, scale * 2.4, scale * 1.7);
@@ -199,7 +199,7 @@ void DeviceView::drawScene(QPainter &painter, const QRectF &panel)
     QPolygonF shadow;
     for (const auto &corner : corners)
         shadow << corner + QPointF(0, scale * 0.14);
-    painter.setBrush(QColor(0, 0, 0, 90));
+    painter.setBrush(QColor(30, 41, 59, 45));
     painter.setPen(Qt::NoPen);
     painter.drawPolygon(shadow);
 
@@ -208,10 +208,10 @@ void DeviceView::drawScene(QPainter &painter, const QRectF &panel)
     for (const auto &corner : corners)
         plate << corner;
     QLinearGradient plateGradient(corners[0], corners[2]);
-    plateGradient.setColorAt(0.0, kPlateTop.lighter(112));
+    plateGradient.setColorAt(0.0, kPlateTop);
     plateGradient.setColorAt(1.0, kPlateBottom);
     painter.setBrush(plateGradient);
-    painter.setPen(QPen(QColor(66, 92, 118, 180), 1.2));
+    painter.setPen(QPen(QColor(100, 116, 139, 150), 1.2));
     painter.drawPolygon(plate);
 
     // Grid, with major lines at every half unit.
@@ -224,7 +224,7 @@ void DeviceView::drawScene(QPainter &painter, const QRectF &panel)
     for (int i = -4; i <= 4; ++i) {
         const double v = i / 4.0;
         const bool major = i == 0 || i == -4 || i == 4;
-        painter.setPen(QPen(QColor(130, 165, 195, major ? 46 : 20), 1.0));
+        painter.setPen(QPen(QColor(71, 85, 105, major ? 60 : 26), 1.0));
         painter.drawLine(project(origin, scale, v, -1, 0),
                          project(origin, scale, v, 1, 0));
         painter.drawLine(project(origin, scale, -1, v, 0),
@@ -234,7 +234,7 @@ void DeviceView::drawScene(QPainter &painter, const QRectF &panel)
 
     // Zero marker.
     const QPointF zero = project(origin, scale, 0, 0, 0);
-    painter.setPen(QPen(QColor(160, 185, 205, 70), 1));
+    painter.setPen(QPen(QColor(51, 65, 85, 100), 1));
     painter.drawLine(zero + QPointF(-7, 0), zero + QPointF(7, 0));
     painter.drawLine(zero + QPointF(0, -7), zero + QPointF(0, 7));
 
@@ -250,7 +250,7 @@ void DeviceView::drawScene(QPainter &painter, const QRectF &panel)
     // Motion trail projected onto the plate.
     for (int i = 1; i < m_trail.size(); ++i) {
         const double fade = static_cast<double>(i) / m_trail.size();
-        painter.setPen(QPen(QColor(34, 211, 238, static_cast<int>(20 + 150 * fade)),
+        painter.setPen(QPen(QColor(14, 116, 144, static_cast<int>(35 + 145 * fade)),
                             1.8, Qt::SolidLine, Qt::RoundCap));
         painter.drawLine(project(origin, scale, m_trail[i - 1].x(), m_trail[i - 1].y(), 0.012),
                          project(origin, scale, m_trail[i].x(), m_trail[i].y(), 0.012));
@@ -259,10 +259,10 @@ void DeviceView::drawScene(QPainter &painter, const QRectF &panel)
     drawMagnet(painter, origin, scale);
 
     if (!m_hasData) {
-        painter.fillRect(panel, QColor(7, 11, 17, 190));
+        painter.fillRect(panel, QColor(248, 250, 252, 225));
 
         painter.setFont(pixelFont(font(), 18, QFont::DemiBold));
-        painter.setPen(QColor(214, 228, 240));
+        painter.setPen(QColor(30, 41, 59));
         painter.drawText(panel.adjusted(0, -14, 0, -14), Qt::AlignCenter,
                          QStringLiteral("Waiting for telemetry"));
         painter.setFont(pixelFont(font(), 12));
@@ -295,18 +295,18 @@ void DeviceView::drawSensors(QPainter &painter, const QPointF &origin, double sc
         const double radius = scale * (sensor.label[1] == '5' ? 0.062 : 0.055);
 
         painter.setPen(Qt::NoPen);
-        painter.setBrush(QColor(0, 0, 0, 70));
+        painter.setBrush(QColor(30, 41, 59, 24));
         painter.drawEllipse(center + QPointF(0, 2), radius * 1.12, radius * 0.62);
 
-        painter.setPen(QPen(sensor.label[1] == '5' ? QColor(167, 139, 250) : kSensor, 1.4));
-        painter.setBrush(QColor(12, 24, 34));
+        painter.setPen(QPen(sensor.label[1] == '5' ? QColor(109, 40, 217) : kSensor, 1.4));
+        painter.setBrush(QColor(248, 250, 252));
         painter.drawEllipse(center, radius, radius * 0.58);
 
-        painter.setBrush(sensor.label[1] == '5' ? QColor(167, 139, 250) : kSensor);
+        painter.setBrush(sensor.label[1] == '5' ? QColor(109, 40, 217) : kSensor);
         painter.setPen(Qt::NoPen);
         painter.drawEllipse(center, radius * 0.28, radius * 0.18);
 
-        painter.setPen(QColor(160, 180, 198, 190));
+        painter.setPen(QColor(71, 85, 105, 220));
         painter.drawText(QRectF(center.x() - 30, center.y() + radius * 0.75, 60, 14),
                          Qt::AlignHCenter | Qt::AlignTop, QString::fromLatin1(sensor.label));
     }
@@ -326,32 +326,32 @@ void DeviceView::drawMagnet(QPainter &painter, const QPointF &origin, double sca
     // Ground shadow: softer and larger when the puck is high.
     const double lift = std::clamp((height - 0.2) / 0.9, 0.0, 1.0);
     painter.setPen(Qt::NoPen);
-    painter.setBrush(QColor(0, 0, 0, static_cast<int>(90 - 35 * lift)));
+    painter.setBrush(QColor(30, 41, 59, static_cast<int>(50 - 20 * lift)));
     painter.drawEllipse(base, radius * (1.25 + 0.35 * lift), radius * (0.62 + 0.2 * lift));
 
     // Height guide.
-    painter.setPen(QPen(QColor(56, 189, 248, 110), 1.2, Qt::DashLine));
+    painter.setPen(QPen(QColor(21, 101, 192, 150), 1.2, Qt::DashLine));
     painter.drawLine(base, bottom);
 
     // Glow around the puck.
     QRadialGradient glow(top, radius * 3.2);
-    glow.setColorAt(0.0, QColor(34, 211, 238, 90));
-    glow.setColorAt(0.55, QColor(34, 211, 238, 24));
-    glow.setColorAt(1.0, QColor(34, 211, 238, 0));
+    glow.setColorAt(0.0, QColor(14, 116, 144, 55));
+    glow.setColorAt(0.55, QColor(14, 116, 144, 15));
+    glow.setColorAt(1.0, QColor(14, 116, 144, 0));
     painter.setBrush(glow);
     painter.setPen(Qt::NoPen);
     painter.drawEllipse(top, radius * 3.2, radius * 2.2);
 
     // Cylinder body.
     const double ellipseRadius = radius * 0.36;
-    painter.setBrush(QColor(12, 36, 48));
-    painter.setPen(QPen(QColor(34, 211, 238, 140), 1.2));
+    painter.setBrush(QColor(8, 51, 68));
+    painter.setPen(QPen(QColor(14, 116, 144, 180), 1.2));
     painter.drawEllipse(bottom, radius, ellipseRadius);
 
     QLinearGradient bodyGradient(bottom + QPointF(-radius, 0), bottom + QPointF(radius, 0));
-    bodyGradient.setColorAt(0.0, QColor(11, 61, 82));
-    bodyGradient.setColorAt(0.45, QColor(31, 109, 134));
-    bodyGradient.setColorAt(1.0, QColor(10, 51, 70));
+    bodyGradient.setColorAt(0.0, QColor(8, 74, 92));
+    bodyGradient.setColorAt(0.45, QColor(14, 116, 144));
+    bodyGradient.setColorAt(1.0, QColor(8, 60, 76));
     painter.setBrush(bodyGradient);
     painter.setPen(Qt::NoPen);
     painter.drawRect(QRectF(bottom.x() - radius, top.y(), radius * 2.0,
@@ -359,11 +359,11 @@ void DeviceView::drawMagnet(QPainter &painter, const QPointF &origin, double sca
 
     QLinearGradient topGradient(top + QPointF(0, -ellipseRadius),
                                 top + QPointF(0, ellipseRadius));
-    topGradient.setColorAt(0.0, QColor(165, 243, 252));
+    topGradient.setColorAt(0.0, QColor(207, 250, 254));
     topGradient.setColorAt(0.45, QColor(34, 211, 238));
     topGradient.setColorAt(1.0, QColor(14, 116, 144));
     painter.setBrush(topGradient);
-    painter.setPen(QPen(QColor(207, 250, 254, 220), 1.2));
+    painter.setPen(QPen(QColor(8, 51, 68, 220), 1.2));
     painter.drawEllipse(top, radius, ellipseRadius);
 
     // Orientation triad.
@@ -394,7 +394,7 @@ void DeviceView::drawMagnet(QPainter &painter, const QPointF &origin, double sca
 
     // Height read-out next to the puck.
     painter.setFont(pixelFont(font(), 10, QFont::DemiBold));
-    painter.setPen(QColor(125, 211, 252, 200));
+    painter.setPen(QColor(3, 105, 161, 220));
     painter.drawText(top + QPointF(radius * 1.6, -radius * 0.2),
                      QStringLiteral("z %1").arg(m_currentPosition.z, 0, 'f', 2));
 }
@@ -406,12 +406,12 @@ void DeviceView::drawHud(QPainter &painter, const QRectF &panel)
     spaced.setLetterSpacing(QFont::AbsoluteSpacing, 1.6);
 
     painter.setFont(spaced);
-    painter.setPen(QColor(173, 194, 212));
+    painter.setPen(QColor(51, 65, 85));
     painter.drawText(panel.adjusted(22, 18, -22, 0), Qt::AlignLeft | Qt::AlignTop,
                      QStringLiteral("DEVICE VIEW"));
 
     painter.setFont(pixelFont(font(), 10));
-    painter.setPen(QColor(95, 115, 134));
+    painter.setPen(QColor(100, 116, 139));
     painter.drawText(panel.adjusted(22, 36, -22, 0), Qt::AlignLeft | Qt::AlignTop,
                      QStringLiteral("isometric · X/Y plane · Z = height"));
 
@@ -421,16 +421,16 @@ void DeviceView::drawHud(QPainter &painter, const QRectF &panel)
     QColor textColor;
     if (m_online) {
         text = QStringLiteral("LIVE");
-        fill = QColor(16, 90, 70, 200);
-        textColor = QColor(167, 243, 208);
+        fill = QColor(220, 252, 231);
+        textColor = QColor(22, 101, 52);
     } else if (m_hasData) {
         text = QStringLiteral("STREAM LOST");
-        fill = QColor(110, 40, 40, 200);
-        textColor = QColor(254, 202, 202);
+        fill = QColor(254, 226, 226);
+        textColor = QColor(153, 27, 27);
     } else {
         text = QStringLiteral("IDLE");
-        fill = QColor(38, 48, 60, 200);
-        textColor = QColor(148, 163, 184);
+        fill = QColor(226, 232, 240);
+        textColor = QColor(71, 85, 105);
     }
 
     const QFont pillFont = pixelFont(font(), 9, QFont::Bold);
@@ -459,7 +459,7 @@ void DeviceView::drawHud(QPainter &painter, const QRectF &panel)
     for (const auto &item : legends) {
         painter.setPen(QPen(item.color, 2.4, Qt::SolidLine, Qt::RoundCap));
         painter.drawLine(QPointF(legendX, legendY), QPointF(legendX + 14, legendY));
-        painter.setPen(QColor(140, 160, 178));
+        painter.setPen(QColor(71, 85, 105));
         painter.drawText(QPointF(legendX + 20, legendY + 4), item.text);
         legendX += 30 + QFontMetrics(legendFont).horizontalAdvance(item.text) + 18;
     }

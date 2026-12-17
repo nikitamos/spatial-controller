@@ -8,10 +8,10 @@
 
 namespace {
 
-const QColor kAxisX(255, 107, 107);
-const QColor kAxisY(74, 222, 128);
-const QColor kAxisZ(56, 189, 248);
-const QColor kMuted(95, 115, 134);
+const QColor kAxisX(198, 40, 40);
+const QColor kAxisY(46, 125, 50);
+const QColor kAxisZ(21, 101, 192);
+const QColor kMuted(100, 116, 139);
 
 void append(QVector<float> &values, float value)
 {
@@ -63,7 +63,7 @@ void Sparkline::paintEvent(QPaintEvent *event)
     for (int i = 0; i <= 4; ++i) {
         const double value = 1.0 - i * 0.5;
         const double y = plot.top() + plot.height() * i / 4.0;
-        painter.setPen(QPen(QColor(130, 165, 195, i == 2 ? 52 : 22), 1.0));
+        painter.setPen(QPen(QColor(100, 116, 139, i == 2 ? 55 : 26), 1.0));
         painter.drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y));
 
         painter.setPen(kMuted);
@@ -72,7 +72,7 @@ void Sparkline::paintEvent(QPaintEvent *event)
                          QString::number(value, 'f', 1));
     }
 
-    painter.setPen(QPen(QColor(130, 165, 195, 22), 1.0));
+    painter.setPen(QPen(QColor(100, 116, 139, 26), 1.0));
     for (int i = 0; i <= 4; ++i) {
         const double x = plot.left() + plot.width() * i / 4.0;
         painter.drawLine(QPointF(x, plot.top()), QPointF(x, plot.bottom()));

@@ -44,120 +44,123 @@
 
 namespace {
 
-const QColor kAxisX(255, 107, 107);
-const QColor kAxisY(74, 222, 128);
-const QColor kAxisZ(56, 189, 248);
+const QColor kAxisX(198, 40, 40);   // #c62828
+const QColor kAxisY(46, 125, 50);   // #2e7d32
+const QColor kAxisZ(21, 101, 192);  // #1565c0
 
 const char *const kStyleSheet = R"(
-QMainWindow, QDialog { background: #080c12; }
-QWidget#root { background: #080c12; }
-QMainWindow::separator { background: #080c12; width: 1px; height: 1px; }
+QMainWindow, QDialog { background: #f4f7fb; }
+QWidget#root { background: #f4f7fb; }
+QMainWindow::separator { background: #e2e8f0; width: 1px; height: 1px; }
 
 QToolBar {
-    background: #0b1119;
+    background: #ffffff;
     border: 0;
-    border-bottom: 1px solid #1b2533;
+    border-bottom: 1px solid #d6dfea;
     padding: 8px 14px;
     spacing: 8px;
 }
-QToolBar QLabel { color: #7a8b9e; font-size: 12px; }
-QLabel#toolbarHint { color: #4d6072; font-size: 11px; }
+QToolBar QLabel { color: #526173; font-size: 12px; }
+QLabel#toolbarHint { color: #738296; font-size: 11px; }
 
 QPushButton {
-    background: #141d28;
-    border: 1px solid #243244;
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
     border-radius: 8px;
     padding: 7px 14px;
-    color: #dbe5ef;
+    color: #1f2a37;
     font-weight: 600;
 }
-QPushButton:hover { background: #1a2634; border-color: #31445a; }
-QPushButton:pressed { background: #101822; }
-QPushButton#primary { background: #0e7490; border-color: #0891b2; color: #ffffff; }
-QPushButton#primary:hover { background: #0891b2; }
-QPushButton#ghost { background: transparent; border-color: #22303f; color: #8aa0b6; }
-QPushButton#ghost:hover { color: #dbe5ef; border-color: #31445a; }
-QPushButton:checked { background: #164e63; border-color: #22d3ee; color: #a5f3fc; }
-QPushButton:disabled { color: #5f7386; border-color: #1a2532; background: #0d141d; }
+QPushButton:hover { background: #f1f5f9; border-color: #94a3b8; }
+QPushButton:pressed { background: #e2e8f0; }
+QPushButton#primary { background: #0e7490; border-color: #0e7490; color: #ffffff; }
+QPushButton#primary:hover { background: #155e75; border-color: #155e75; }
+QPushButton#ghost { background: transparent; border-color: #cbd5e1; color: #526173; }
+QPushButton#ghost:hover { color: #1f2a37; border-color: #94a3b8; background: #f8fafc; }
+QPushButton:checked { background: #e0f2fe; border-color: #0284c7; color: #075985; }
+QPushButton:disabled { color: #9aa8b8; border-color: #e5ebf2; background: #f8fafc; }
 
 QLineEdit {
-    background: #0d141d;
-    border: 1px solid #22303f;
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
     border-radius: 8px;
     padding: 7px 10px;
-    color: #dbe5ef;
-    selection-background-color: #0e7490;
+    color: #1f2a37;
+    selection-background-color: #bfdbfe;
+    selection-color: #0f172a;
 }
-QLineEdit:focus { border-color: #22d3ee; }
+QLineEdit:focus { border-color: #0891b2; }
 
 QFrame#card {
-    background: #0e151e;
-    border: 1px solid #1c2735;
+    background: #ffffff;
+    border: 1px solid #dce4ee;
     border-radius: 14px;
 }
-QLabel#cardTitle { color: #8aa0b6; font-size: 11px; font-weight: 700; }
-QLabel#cardHint { color: #5f7386; font-size: 11px; }
-QLabel#fieldName { color: #6f8296; font-size: 11px; }
+QLabel#cardTitle { color: #526173; font-size: 11px; font-weight: 700; }
+QLabel#cardHint { color: #64748b; font-size: 11px; }
+QLabel#fieldName { color: #64748b; font-size: 11px; }
 QLabel#mono {
     font-family: "JetBrains Mono", "Cascadia Mono", "DejaVu Sans Mono", monospace;
-    color: #dbe7f3;
+    color: #1e293b;
     font-size: 13px;
     font-weight: 600;
 }
 QLabel#pill { padding: 4px 10px; border-radius: 10px; font-size: 10px; font-weight: 800; }
 
 QTextEdit#log {
-    background: #0a1018;
-    border: 1px solid #1a2532;
+    background: #fbfcfe;
+    border: 1px solid #dce4ee;
     border-radius: 10px;
     padding: 8px;
-    color: #c9d6e2;
+    color: #334155;
     font-family: "JetBrains Mono", "Cascadia Mono", "DejaVu Sans Mono", monospace;
     font-size: 11px;
-    selection-background-color: #155e75;
+    selection-background-color: #bfdbfe;
+    selection-color: #0f172a;
 }
 
 QComboBox {
-    background: #0d141d;
-    border: 1px solid #22303f;
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
     border-radius: 8px;
     padding: 5px 10px;
-    color: #dbe5ef;
+    color: #1f2a37;
     min-width: 104px;
 }
-QComboBox:hover { border-color: #31445a; }
+QComboBox:hover { border-color: #94a3b8; }
 QComboBox QAbstractItemView {
-    background: #0d141d;
-    border: 1px solid #22303f;
-    selection-background-color: #155e75;
-    color: #dbe5ef;
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    selection-background-color: #dbeafe;
+    selection-color: #0f172a;
+    color: #1f2a37;
 }
 
-QDockWidget { color: #8aa0b6; }
+QDockWidget { color: #526173; }
 QDockWidget::title {
-    background: #0b1119;
-    border-top: 1px solid #1b2533;
+    background: #f8fafc;
+    border-top: 1px solid #d6dfea;
     padding: 8px 12px;
     text-align: left;
 }
 QStatusBar {
-    background: #0b1119;
-    border-top: 1px solid #1b2533;
-    color: #7a8b9e;
+    background: #ffffff;
+    border-top: 1px solid #d6dfea;
+    color: #526173;
 }
-QStatusBar QLabel { color: #5f7386; font-size: 11px; }
+QStatusBar QLabel { color: #64748b; font-size: 11px; }
 
-QMenuBar { background: #0b1119; color: #c9d6e2; }
+QMenuBar { background: #ffffff; color: #334155; }
 QMenuBar::item { padding: 5px 10px; background: transparent; }
-QMenuBar::item:selected { background: #1a2634; border-radius: 6px; }
-QMenu { background: #0d141d; border: 1px solid #22303f; color: #dbe5ef; padding: 4px; }
+QMenuBar::item:selected { background: #e2e8f0; border-radius: 6px; }
+QMenu { background: #ffffff; border: 1px solid #cbd5e1; color: #1f2a37; padding: 4px; }
 QMenu::item { padding: 6px 24px 6px 12px; border-radius: 6px; }
-QMenu::item:selected { background: #155e75; }
+QMenu::item:selected { background: #dbeafe; }
 
 QToolTip {
-    background: #0d141d;
-    color: #dbe5ef;
-    border: 1px solid #22303f;
+    background: #ffffff;
+    color: #1f2a37;
+    border: 1px solid #cbd5e1;
     padding: 4px 8px;
 }
 
@@ -167,11 +170,11 @@ QScrollBar:vertical {
     margin: 2px;
 }
 QScrollBar::handle:vertical {
-    background: #243244;
+    background: #c4d0dd;
     border-radius: 4px;
     min-height: 26px;
 }
-QScrollBar::handle:vertical:hover { background: #31445a; }
+QScrollBar::handle:vertical:hover { background: #9dadbe; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
 QScrollBar:horizontal {
     background: transparent;
@@ -179,7 +182,7 @@ QScrollBar:horizontal {
     margin: 2px;
 }
 QScrollBar::handle:horizontal {
-    background: #243244;
+    background: #c4d0dd;
     border-radius: 4px;
     min-width: 26px;
 }
@@ -212,13 +215,13 @@ QString severityColor(int severity)
     switch (severity) {
     case 0:
     case 1:
-        return QStringLiteral("#6f8296");
+        return QStringLiteral("#64748b");
     case 2:
-        return QStringLiteral("#7dd3fc");
+        return QStringLiteral("#0369a1");
     case 3:
-        return QStringLiteral("#fbbf24");
+        return QStringLiteral("#b45309");
     default:
-        return QStringLiteral("#f87171");
+        return QStringLiteral("#b91c1c");
     }
 }
 
@@ -262,7 +265,7 @@ protected:
         const QRectF track = QRectF(rect()).adjusted(0, 0.5, 0, -0.5);
         QPainterPath trackPath;
         trackPath.addRoundedRect(track, track.height() / 2.0, track.height() / 2.0);
-        painter.fillPath(trackPath, QColor(255, 255, 255, 16));
+        painter.fillPath(trackPath, QColor(15, 23, 42, 18));
 
         painter.save();
         painter.setClipPath(trackPath);
@@ -277,7 +280,7 @@ protected:
         painter.fillRect(fill, m_color);
         painter.restore();
 
-        painter.setPen(QPen(QColor(255, 255, 255, 58), 1.0));
+        painter.setPen(QPen(QColor(15, 23, 42, 65), 1.0));
         painter.drawLine(QPointF(center, track.top()), QPointF(center, track.bottom()));
     }
 
@@ -921,22 +924,22 @@ void MainWindow::updatePill(bool connected, const QString &detail)
 
     if (connected) {
         text = QStringLiteral("LIVE");
-        background = QStringLiteral("#0f3d33");
-        foreground = QStringLiteral("#a7f3d0");
+        background = QStringLiteral("#dcfce7");
+        foreground = QStringLiteral("#166534");
     } else if (detail.startsWith(QStringLiteral("connect"), Qt::CaseInsensitive)
                || detail.startsWith(QStringLiteral("starting"),
                                     Qt::CaseInsensitive)) {
         text = QStringLiteral("CONNECTING");
-        background = QStringLiteral("#3f3410");
-        foreground = QStringLiteral("#fde68a");
+        background = QStringLiteral("#fef3c7");
+        foreground = QStringLiteral("#92400e");
     } else if (m_source) {
         text = QStringLiteral("OFFLINE");
-        background = QStringLiteral("#3f1d1d");
-        foreground = QStringLiteral("#fecaca");
+        background = QStringLiteral("#fee2e2");
+        foreground = QStringLiteral("#991b1b");
     } else {
         text = QStringLiteral("IDLE");
-        background = QStringLiteral("#1e293b");
-        foreground = QStringLiteral("#94a3b8");
+        background = QStringLiteral("#e2e8f0");
+        foreground = QStringLiteral("#475569");
     }
 
     m_pill->setText(text);
@@ -958,10 +961,10 @@ void MainWindow::appendLog(const LogLine &line)
         : line.timestamp;
 
     const QString html = QStringLiteral(
-        "<span style=\"color:#5f7386\">%1</span> "
+        "<span style=\"color:#64748b\">%1</span> "
         "<span style=\"color:%2;font-weight:700\">%3</span> "
-        "<span style=\"color:#74879a\">%4</span> "
-        "<span style=\"color:#c9d6e2\">%5</span>")
+        "<span style=\"color:#64748b\">%4</span> "
+        "<span style=\"color:#334155\">%5</span>")
         .arg(timestamp.toHtmlEscaped(),
              severityColor(line.severity),
              severityTag(line.severity),

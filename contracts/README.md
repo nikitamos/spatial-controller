@@ -16,6 +16,7 @@ The daemon serves it over an abstract Unix domain socket (see the top-level
 | `RawPositions(Empty)` | server stream | Raw position counters (position module). |
 | `WatchFaults(FaultFilter)` | server stream | Fault state transitions; the active set is sent first. |
 | `ActiveFaults(Empty)` | unary | The currently active faults. |
+| `CalibrateOrientationModule(Empty)` | unary | Run orientation-module hard-iron calibration; completes when the device reports the outcome. |
 
 ## Faults
 
@@ -84,3 +85,15 @@ than silently dropped. A report from an unknown module is published without a
 
 The HID `kind` field has a logical range of `0..=255`, so new kinds do not
 change the report descriptor. New sensors do: see `../docking/README.md`.
+
+## Calibration
+
+`CalibrateOrientationModule` sends the device the OUT calibration request (HID
+report 6) and waits for the IN completion report (HID report 7). It returns a
+`CalibrationResult` carrying the module and a `CalibrationStatus`
+(`CALIBRATION_STATUS_SUCCESS` or `CALIBRATION_STATUS_FAILED`); a failed
+calibration leaves the previous offsets in place. The call fails with
+`ALREADY_EXISTS` while another calibration is running, `UNAVAILABLE` if the
+request cannot be delivered, and `DEADLINE_EXCEEDED` if the device does not
+finish in time. The wire format is documented in
+[`../docking/README.md`](../docking/README.md).

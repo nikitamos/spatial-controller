@@ -24,6 +24,8 @@ enum class usage : std::uint16_t {
   FAULT_SENSOR = 0x02,
   FAULT_KIND = 0x03,
   FAULT_STATE = 0x04,
+  CALIBRATION_MODULE = 0x05,
+  CALIBRATION_STATUS = 0x06,
 };
 } // namespace spatial
 
@@ -89,6 +91,40 @@ constexpr auto fault_report = collection::application(
     report_count(1),
     input::absolute_variable());
 
+// Vendor-defined calibration request (output, report ID 6).
+//
+// Asks the device to calibrate a module.
+//
+//    module: 0 = orientation, 1 = position
+constexpr auto calibration_request_report = collection::application(
+    usage_page<spatial::page>(),
+    report_id(6),
+    logical_limits(0, 1),
+    usage<1>(spatial::usage::CALIBRATION_MODULE),
+    report_size(8),
+    report_count(1),
+    output::absolute_variable());
+
+// Vendor-defined calibration completion (input, report ID 7).
+//
+// Announces that a calibration run finished.
+//
+//    module: 0 = orientation, 1 = position
+//    status: 0 = success, 1 = failed
+constexpr auto calibration_finished_report = collection::application(
+    usage_page<spatial::page>(),
+    report_id(7),
+    logical_limits(0, 1),
+    usage<1>(spatial::usage::CALIBRATION_MODULE),
+    report_size(8),
+    report_count(1),
+    input::absolute_variable(),
+    logical_limits(0, 1),
+    usage<1>(spatial::usage::CALIBRATION_STATUS),
+    report_size(8),
+    report_count(1),
+    input::absolute_variable());
+
 constexpr auto controller_report_desc = descriptor(
     usage_page<generic_desktop>(),
     usage(generic_desktop::MULTI_AXIS_CONTROLLER),
@@ -136,7 +172,9 @@ constexpr auto controller_report_desc = descriptor(
       report_count(6),
       input::absolute_variable()
     ),
-    fault_report
+    fault_report,
+    calibration_request_report,
+    calibration_finished_report
     // collection::application(
     //     usage(generic_desktop::POINTER),
     //     collection::physical(

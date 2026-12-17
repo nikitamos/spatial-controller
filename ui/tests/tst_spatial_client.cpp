@@ -8,6 +8,7 @@
 
 #include "spatial_client.h"
 
+using some::spatial::daemon::CalibrationResult;
 using some::spatial::daemon::LogEntry;
 using some::spatial::daemon::RawPosition;
 using some::spatial::daemon::RawRotation;
@@ -66,6 +67,7 @@ private slots:
     void urlForSocketUsesAbstractNamespace();
 
     void lastLog();
+    void calibrateOrientationModule();
     void watchLogsFiltersBySeverity();
     void rawRotations();
     void rawPositions();
@@ -126,6 +128,24 @@ void SpatialClientTest::lastLog()
     QCOMPARE(entry->origin(), QStringLiteral("mock-daemon"));
     QCOMPARE(entry->severity(),
              some::spatial::daemon::LogSeverityGadget::LogSeverity::LOG_SEVERITY_INFO);
+}
+
+void SpatialClientTest::calibrateOrientationModule()
+{
+    SpatialClient client(SpatialClient::urlForSocket(m_socketName));
+
+    auto reply = client.calibrateOrientationModule();
+    const auto status = waitForFinished(reply.get());
+    QVERIFY2(status.has_value(), "CalibrateOrientationModule timed out");
+    QVERIFY2(status->isOk(), qPrintable(status->message()));
+
+    const auto result = reply->read<CalibrationResult>();
+    QVERIFY(result.has_value());
+    QCOMPARE(result->module(),
+             some::spatial::daemon::ModuleIdGadget::ModuleId::MODULE_ID_ROTATION);
+    QCOMPARE(result->status(),
+             some::spatial::daemon::CalibrationStatusGadget::CalibrationStatus::
+                 CALIBRATION_STATUS_SUCCESS);
 }
 
 void SpatialClientTest::watchLogsFiltersBySeverity()

@@ -144,7 +144,7 @@ async fn main(spawner: Spawner) {
 
     let button = ExtiInput::new(p.PA0, p.EXTI0, embassy_stm32::gpio::Pull::Up, Irqs);
 
-    let modules = create_modules(&mut usb_builder, tle, mlx, mlx_offset, button);
+    let modules = create_modules(&mut usb_builder, tle, mlx, button);
 
     let mut dev = usb_builder.build();
     debug!("buffer usage: {}", dev.buffer_usage());
@@ -157,7 +157,6 @@ fn create_modules(
     usb_builder: &mut Builder<'static, Driver>,
     tle: Tlx493d<'static, EmbassyI2c>,
     mlx: spatial::orientation::MlxSensor<EmbassyI2c>,
-    mlx_offset: glam::Vec3,
     btn: ExtiInput<'static, Async>,
 ) -> impl ModuleCollection + use<> {
     let hid_module = init_module!(
@@ -170,11 +169,10 @@ fn create_modules(
 
     init_module!(
         hid_module,;
-        OrientationModule<EmbassyI2c, EmbassyI2c> : OrientationModuleConfig::new(sink, tle, mlx, mlx_offset, btn),
+        OrientationModule<EmbassyI2c, EmbassyI2c> : OrientationModuleConfig::new(sink, tle, mlx, btn),
         StatusModule<'static, Driver> : StatusModuleBuilder::new(usb_builder, sink),
     )
 }
-
 
 fn make_usb_config() -> embassy_usb::Config<'static> {
     let mut config = embassy_usb::Config::new(0xc0de, 0xcafe);

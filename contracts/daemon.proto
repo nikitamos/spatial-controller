@@ -114,6 +114,27 @@ message FaultSnapshot {
 }
 
 // ---------------------------------------------------------------------------
+// Calibration
+// ---------------------------------------------------------------------------
+
+/// Outcome of a module calibration.
+enum CalibrationStatus {
+  CALIBRATION_STATUS_UNSPECIFIED = 0;
+  /// The calibration completed and the new offsets were installed.
+  CALIBRATION_STATUS_SUCCESS     = 1;
+  /// The calibration failed; the previous offsets are still in use.
+  CALIBRATION_STATUS_FAILED      = 2;
+}
+
+/// Result of a calibration run.
+message CalibrationResult {
+  /// Module that was calibrated.
+  ModuleId          module = 1;
+  /// Whether the calibration completed.
+  CalibrationStatus status = 2;
+}
+
+// ---------------------------------------------------------------------------
 // Logs
 // ---------------------------------------------------------------------------
 
@@ -152,4 +173,10 @@ service SpatialControllerDaemon {
   rpc WatchFaults(FaultFilter) returns (stream Fault);
   /// Returns the currently active faults without keeping a stream open.
   rpc ActiveFaults(google.protobuf.Empty) returns (FaultSnapshot);
+
+  /// Runs the hard-iron calibration of the orientation module. The call
+  /// completes when the device reports that calibration finished. Only one
+  /// calibration may run at a time; a concurrent call fails with
+  /// `ALREADY_EXISTS`.
+  rpc CalibrateOrientationModule(google.protobuf.Empty) returns (CalibrationResult);
 }

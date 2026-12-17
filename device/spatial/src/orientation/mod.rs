@@ -9,6 +9,9 @@ use defmt::{Debug2Format, Display2Format};
 use docking::{
     constants::ORIENTATION_DELAY,
     reports::{
+        calibration::{
+            CalibrationFinished, Module as CalibrationModule, Status as CalibrationStatus,
+        },
         fault::{Fault, Kind as FaultKind, Module as FaultModule, RotationSensor as FaultSensor},
         nav::{Buttons, RawRotationMeasurements, Rotation},
     },
@@ -51,7 +54,6 @@ pub struct OrientationModule<I: I2c + 'static, M: I2c + 'static> {
     sink: &'static UsbHidSink,
     tle: Tlx493d<'static, I>,
     mlx: MlxSensor<M>,
-    mlx_offset: Vec3,
     button: ExtiInput<'static, Async>,
 }
 
@@ -158,6 +160,29 @@ async fn fetch_readings<I: I2c + 'static, M: I2c + 'static>(
     loop {
         Timer::after_millis(docking::constants::ORIENTATION_DELAY).await;
 
+        if sender.take_calibration_request() {
+            defmt::info!("orientation calibration started");
+            let status = match calibrate(&mut sensor, &mut mlx).await {
+                Ok((tle, mlx)) => {
+                    tle_offset = tle;
+                    mlx_offset = mlx;
+                    CalibrationStatus::Success
+                }
+                Err(error) => {
+                    defmt::error!("orientation calibration failed: {}", Display2Format(&error));
+                    CalibrationStatus::Failed
+                }
+            };
+            sender.send(CalibrationFinished::new(
+                CalibrationModule::Rotation,
+                status,
+            ));
+            prev_angles = Vec3::ZERO;
+            prev_smoothed = Vec3::ZERO;
+            defmt::info!("orientation calibration finished: {}", status.wire());
+            continue;
+        }
+
         let mlx_field = match read_mlx(&mut mlx, mlx_offset) {
             Ok(x) => x,
             Err(error) => {
@@ -220,7 +245,11 @@ async fn fetch_readings<I: I2c + 'static, M: I2c + 'static>(
     }
 }
 
-/// Returns new hard iron offsets for (TLE, MLX)
+/// Measures the hard-iron offset of both sensors for about two seconds.
+///
+/// The ball must be removed and the device held still while this runs. The
+/// returned vector is the mean field of each sensor, which the caller installs
+/// as the offset subtracted from later samples.
 async fn calibrate<I: I2c + 'static, M: I2c + 'static>(
     tle: &mut Tlx493d<'static, I>,
     mlx: &mut MlxSensor<M>,
@@ -230,11 +259,13 @@ async fn calibrate<I: I2c + 'static, M: I2c + 'static>(
     let mut mlx_sum = Vec3::ZERO;
 
     for _ in 0..SAMPLES {
+        Timer::after_millis(ORIENTATION_DELAY).await;
         mlx_sum += read_mlx(mlx, Vec3::ZERO)?;
         tle_sum += read_tle(tle, Vec3::ZERO)?;
     }
 
-    Ok((tle_sum, mlx_sum))
+    let samples = SAMPLES as f32;
+    Ok((tle_sum / samples, mlx_sum / samples))
 }
 
 fn read_tle<I: I2c, M>(
@@ -285,7 +316,6 @@ pub struct OrientationModuleConfig<I: I2c + 'static, M: I2c + 'static> {
     sink: &'static UsbHidSink,
     tle: Tlx493d<'static, I>,
     mlx: MlxSensor<M>,
-    mlx_offset: Vec3,
     button: ExtiInput<'static, Async>,
 }
 
@@ -296,7 +326,6 @@ impl<'m, I: I2c + 'static, M: I2c + 'static> ModuleBuilder for OrientationModule
             sink: self.sink,
             tle: self.tle,
             mlx: self.mlx,
-            mlx_offset: self.mlx_offset,
             button: self.button,
         }
     }
@@ -307,14 +336,12 @@ impl<I: I2c, M: I2c> OrientationModuleConfig<I, M> {
         sink: &'static UsbHidSink,
         tle: Tlx493d<'static, I>,
         mlx: MlxSensor<M>,
-        mlx_offset: Vec3,
         button: ExtiInput<'static, Async>,
     ) -> Self {
         Self {
             sink,
             tle,
             mlx,
-            mlx_offset,
             button,
         }
     }

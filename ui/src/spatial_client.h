@@ -37,6 +37,7 @@ public:
     [[nodiscard]] static QUrl urlForSocket(const QString &path);
 
     [[nodiscard]] std::unique_ptr<QGrpcCallReply> lastLog();
+    [[nodiscard]] std::unique_ptr<QGrpcCallReply> calibrateOrientationModule();
     [[nodiscard]] std::unique_ptr<QGrpcServerStream> watchLogs(
         LogSeverity minSeverity = LogSeverity::LOG_SEVERITY_TRACE);
     [[nodiscard]] std::unique_ptr<QGrpcServerStream> rawRotations();

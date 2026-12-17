@@ -4,7 +4,15 @@
 //! reports and logs so that the Python and C++ clients can be exercised
 //! without hardware.
 
-use std::{path::Path, pin::Pin, time::Duration};
+use std::{
+    path::Path,
+    pin::Pin,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use tokio::net::UnixListener;
 use tokio::sync::mpsc;
@@ -15,9 +23,9 @@ use tokio_stream::{
 use tonic::{Request, Response, Status, transport::Server};
 
 use crate::grpc::contracts::{
-    Fault, FaultFilter, FaultKind, FaultSnapshot, LogEntry, LogFilter, LogSeverity, ModuleId,
-    PositionModuleFault, RawPosition, RawRotation, RotationMeasurement, RotationModuleFault,
-    RotationSensorId, fault,
+    CalibrationResult, CalibrationStatus, Fault, FaultFilter, FaultKind, FaultSnapshot, LogEntry,
+    LogFilter, LogSeverity, ModuleId, PositionModuleFault, RawPosition, RawRotation,
+    RotationMeasurement, RotationModuleFault, RotationSensorId, fault,
     spatial_controller_daemon_server::{SpatialControllerDaemon, SpatialControllerDaemonServer},
 };
 
@@ -26,8 +34,10 @@ pub use crate::DEFAULT_SOCKET_PATH;
 type ResponseStream<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send + 'static>>;
 
 /// Mock daemon service emitting stub data.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct MockDaemon;
+#[derive(Debug, Default, Clone)]
+pub struct MockDaemon {
+    calibration_busy: Arc<AtomicBool>,
+}
 
 fn severity_cycle(step: u64) -> LogSeverity {
     match step % 5 {
@@ -267,6 +277,37 @@ impl SpatialControllerDaemon for MockDaemon {
         // The mock does not latch the synthetic stream above.
         Ok(Response::new(FaultSnapshot { faults: Vec::new() }))
     }
+
+    async fn calibrate_orientation_module(
+        &self,
+        _request: Request<()>,
+    ) -> Result<Response<CalibrationResult>, Status> {
+        if self
+            .calibration_busy
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Err(Status::already_exists(
+                "an orientation module calibration is already in progress",
+            ));
+        }
+
+        struct Guard<'a>(&'a AtomicBool);
+        impl Drop for Guard<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
+            }
+        }
+        let _guard = Guard(&self.calibration_busy);
+
+        // Simulate the device-side calibration duration.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        Ok(Response::new(CalibrationResult {
+            module: ModuleId::Rotation as i32,
+            status: CalibrationStatus::Success as i32,
+        }))
+    }
 }
 
 /// Runs the mock daemon on the given abstract Unix domain socket until the
@@ -277,7 +318,7 @@ pub async fn serve(path: impl AsRef<Path>) -> std::io::Result<()> {
 
     Server::builder()
         .layer(tower_http::trace::TraceLayer::new_for_grpc())
-        .add_service(SpatialControllerDaemonServer::new(MockDaemon))
+        .add_service(SpatialControllerDaemonServer::new(MockDaemon::default()))
         .serve_with_incoming(incoming)
         .await
         .map_err(std::io::Error::other)

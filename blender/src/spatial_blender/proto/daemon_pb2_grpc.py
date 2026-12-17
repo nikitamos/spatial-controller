@@ -70,6 +70,11 @@ class SpatialControllerDaemonStub:
                 request_serializer=google_dot_protobuf_dot_empty__pb2.Empty.SerializeToString,
                 response_deserializer=daemon__pb2.FaultSnapshot.FromString,
                 _registered_method=True)
+        self.CalibrateOrientationModule = channel.unary_unary(
+                '/some.spatial.daemon.SpatialControllerDaemon/CalibrateOrientationModule',
+                request_serializer=google_dot_protobuf_dot_empty__pb2.Empty.SerializeToString,
+                response_deserializer=daemon__pb2.CalibrationResult.FromString,
+                _registered_method=True)
 
 
 class SpatialControllerDaemonServicer:
@@ -122,6 +127,16 @@ class SpatialControllerDaemonServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def CalibrateOrientationModule(self, request, context):
+        """/ Runs the hard-iron calibration of the orientation module. The call
+        / completes when the device reports that calibration finished. Only one
+        / calibration may run at a time; a concurrent call fails with
+        / `ALREADY_EXISTS`.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
 
 def add_SpatialControllerDaemonServicer_to_server(servicer, server):
     rpc_method_handlers = {
@@ -159,6 +174,11 @@ def add_SpatialControllerDaemonServicer_to_server(servicer, server):
                     servicer.ActiveFaults,
                     request_deserializer=google_dot_protobuf_dot_empty__pb2.Empty.FromString,
                     response_serializer=daemon__pb2.FaultSnapshot.SerializeToString,
+            ),
+            'CalibrateOrientationModule': grpc.unary_unary_rpc_method_handler(
+                    servicer.CalibrateOrientationModule,
+                    request_deserializer=google_dot_protobuf_dot_empty__pb2.Empty.FromString,
+                    response_serializer=daemon__pb2.CalibrationResult.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -350,6 +370,33 @@ class SpatialControllerDaemon:
             '/some.spatial.daemon.SpatialControllerDaemon/ActiveFaults',
             google_dot_protobuf_dot_empty__pb2.Empty.SerializeToString,
             daemon__pb2.FaultSnapshot.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def CalibrateOrientationModule(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/some.spatial.daemon.SpatialControllerDaemon/CalibrateOrientationModule',
+            google_dot_protobuf_dot_empty__pb2.Empty.SerializeToString,
+            daemon__pb2.CalibrationResult.FromString,
             options,
             channel_credentials,
             insecure,

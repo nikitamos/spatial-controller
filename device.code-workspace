@@ -1,6 +1,7 @@
 {
     "folders": [
         {
+            "name": "device",
             "path": "device"
         },
         {
@@ -17,6 +18,9 @@
             "CC": "/usr/bin/clang",
             "CFLAGS": "-I/usr/arm-none-eabi/include/"
         },
+        "rust-analyzer.linkedProjects": [
+            "${workspaceFolder:device}/Cargo.toml"
+        ],
         "cSpell.words": [
             "Infineon",
             "defmt"

@@ -95,6 +95,39 @@ pub struct PositionCalibration {
     pub z: u8,
 }
 
+/// Defines a single-byte enum together with its wire conversions.
+macro_rules! wire_enum {
+    (
+        $(#[$meta:meta])*
+        $name:ident { $($(#[$vmeta:meta])* $variant:ident = $value:expr),+ $(,)? }
+    ) => {
+        $(#[$meta])*
+        #[repr(u8)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum $name {
+            $($(#[$vmeta])* $variant = $value),+
+        }
+
+        impl $name {
+            /// The value used on the wire.
+            pub const fn wire(self) -> u8 {
+                self as u8
+            }
+        }
+
+        impl TryFrom<u8> for $name {
+            type Error = u8;
+
+            fn try_from(value: u8) -> Result<Self, u8> {
+                match value {
+                    $($value => Ok(Self::$variant),)+
+                    other => Err(other),
+                }
+            }
+        }
+    };
+}
+
 /// Vendor-defined fault reporting.
 ///
 /// A sensor (or its module) raises a fault when it cannot produce usable data.
@@ -107,38 +140,6 @@ pub mod fault {
 
     /// Report ID of the vendor-defined fault report.
     pub const REPORT_ID: u8 = 5;
-
-    macro_rules! wire_enum {
-        (
-            $(#[$meta:meta])*
-            $name:ident { $($(#[$vmeta:meta])* $variant:ident = $value:expr),+ $(,)? }
-        ) => {
-            $(#[$meta])*
-            #[repr(u8)]
-            #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-            pub enum $name {
-                $($(#[$vmeta])* $variant = $value),+
-            }
-
-            impl $name {
-                /// The value used on the wire.
-                pub const fn wire(self) -> u8 {
-                    self as u8
-                }
-            }
-
-            impl TryFrom<u8> for $name {
-                type Error = u8;
-
-                fn try_from(value: u8) -> Result<Self, u8> {
-                    match value {
-                        $($value => Ok(Self::$variant),)+
-                        other => Err(other),
-                    }
-                }
-            }
-        };
-    }
 
     wire_enum! {
         /// Module which owns the faulted sensor.
@@ -239,6 +240,103 @@ pub mod fault {
     }
 }
 
+/// Vendor-defined calibration protocol.
+///
+/// The host starts a calibration by sending [`CalibrationRequest`] on the OUT
+/// endpoint. The device runs the calibration and reports the outcome with
+/// [`CalibrationFinished`] on the IN endpoint. Both reports use the
+/// vendor-defined usage page `0xFF00`.
+pub mod calibration {
+    use super::HidReport;
+    use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
+
+    /// Report ID of the OUT calibration request.
+    pub const REQUEST_REPORT_ID: u8 = 6;
+    /// Report ID of the IN calibration completion report.
+    pub const FINISHED_REPORT_ID: u8 = 7;
+
+    wire_enum! {
+        /// Module whose calibration is being requested or reported.
+        Module {
+            /// Orientation module (TLE493D, MLX90393).
+            Rotation = 0,
+            /// Position module (sensors 1..=5).
+            Position = 1,
+        }
+    }
+
+    wire_enum! {
+        /// Outcome of a calibration run.
+        Status {
+            /// The calibration completed and the new offsets were applied.
+            Success = 0,
+            /// The calibration could not complete; the previous offsets are
+            /// kept.
+            Failed = 1,
+        }
+    }
+
+    /// OUT report that asks the device to calibrate a module.
+    ///
+    /// Wire format (after the report ID): one byte, the [`Module`] value.
+    #[repr(C, packed)]
+    #[derive(
+        IntoBytes, FromBytes, Immutable, Unaligned, KnownLayout, Clone, Copy, Debug, PartialEq, Eq,
+    )]
+    pub struct CalibrationRequest {
+        pub module: u8,
+    }
+
+    impl HidReport for CalibrationRequest {
+        const REPORT_ID: u8 = REQUEST_REPORT_ID;
+    }
+
+    impl CalibrationRequest {
+        pub const fn new(module: Module) -> Self {
+            Self {
+                module: module.wire(),
+            }
+        }
+
+        pub fn module(&self) -> Result<Module, u8> {
+            Module::try_from(self.module)
+        }
+    }
+
+    /// IN report that announces the outcome of a calibration run.
+    ///
+    /// Wire format (after the report ID): `module`, `status`.
+    #[repr(C, packed)]
+    #[derive(
+        IntoBytes, FromBytes, Immutable, Unaligned, KnownLayout, Clone, Copy, Debug, PartialEq, Eq,
+    )]
+    pub struct CalibrationFinished {
+        pub module: u8,
+        pub status: u8,
+    }
+
+    impl HidReport for CalibrationFinished {
+        const REPORT_ID: u8 = FINISHED_REPORT_ID;
+    }
+
+    impl CalibrationFinished {
+        pub const fn new(module: Module, status: Status) -> Self {
+            Self {
+                module: module.wire(),
+                status: status.wire(),
+            }
+        }
+
+        pub fn module(&self) -> Result<Module, u8> {
+            Module::try_from(self.module)
+        }
+
+        pub fn status(&self) -> Result<Status, u8> {
+            Status::try_from(self.status)
+        }
+    }
+}
+
 #[gen_hid_descriptor(
     (collection=APPLICATION, usage_page=0xFF00, report_id=2) = {
         (usage_page=0xFF00,) = {
@@ -258,6 +356,13 @@ pub struct Status {
 pub struct HidReportPacket<T: IntoBytes + Immutable + KnownLayout> {
     report_id: u8,
     value: T,
+}
+
+impl<T: IntoBytes + Immutable + KnownLayout> HidReportPacket<T> {
+    /// The report ID followed by the packed payload, as written to the wire.
+    pub fn wire_bytes(&self) -> &[u8] {
+        <Self as IntoBytes>::as_bytes(self)
+    }
 }
 
 impl<T: HidReport> From<T> for HidReportPacket<T> {
@@ -302,9 +407,17 @@ mod de {
         };
     }
 
+    use crate::reports::calibration::CalibrationFinished;
     use crate::reports::fault::Fault;
     use crate::reports::nav::*;
-    gen_report_deserializer!(Position, Rotation, Buttons, RawRotationMeasurements, Fault);
+    gen_report_deserializer!(
+        Position,
+        Rotation,
+        Buttons,
+        RawRotationMeasurements,
+        Fault,
+        CalibrationFinished
+    );
 }
 
 pub use de::{DeserializedReport, deserialize_report};

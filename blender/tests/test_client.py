@@ -62,3 +62,12 @@ def test_raw_positions(mock_socket: str) -> None:
 
     assert len(positions) == 3
     assert all(position.raw_z == position.raw_x * 3 for position in positions)
+
+
+def test_calibrate_orientation_module(mock_socket: str) -> None:
+    with SpatialClient(mock_socket) as client:
+        client.wait_ready()
+        result = client.calibrate_orientation_module()
+
+    assert result.module == daemon_pb2.MODULE_ID_ROTATION
+    assert result.status == daemon_pb2.CALIBRATION_STATUS_SUCCESS

@@ -85,3 +85,12 @@ class SpatialClient:
         """Stream raw magnetic-field measurements from both sensors."""
 
         return self._stub.RotationMagneticField(empty_pb2.Empty(), timeout=timeout)
+
+    def calibrate_orientation_module(
+        self, timeout: float = 10.0
+    ) -> daemon_pb2.CalibrationResult:
+        """Run the orientation module calibration and wait for it to finish."""
+
+        return self._stub.CalibrateOrientationModule(
+            empty_pb2.Empty(), timeout=timeout
+        )

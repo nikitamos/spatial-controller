@@ -8,8 +8,8 @@ edit the generated file.
 Report payloads are packed little-endian C structs (`zerocopy` derives on the
 Rust side), and the report ID is the first byte on the wire. The navigation
 reports use the standard Generic Desktop usages (`X`/`Y`/`Z`, `RX`/`RY`/`RZ`);
-the vendor-defined usage page `0xFF00` is used only for the controller-specific
-fault report.
+the vendor-defined usage page `0xFF00` is used for the controller-specific
+fault and calibration reports.
 
 ## Report map
 
@@ -20,6 +20,8 @@ fault report.
 | 3 | device → host | input | `nav::Buttons` | `u32` bit field, one bit per button |
 | 4 | device → host | input | `nav::RawRotationMeasurements` | `tle_x/y/z`, `mlx_x/y/z`: `f32`, magnetic flux in mT |
 | 5 | device → host | input | `fault::Fault` | fault record, see below |
+| 6 | host → device | output | `calibration::CalibrationRequest` | `module`: `u8`, starts calibration |
+| 7 | device → host | input | `calibration::CalibrationFinished` | `module`, `status`: `u8`, calibration outcome |
 
 All reports are 32 bytes or less (`INPUT_BUFFER_SIZE`).
 
@@ -70,3 +72,33 @@ stable — they are part of the wire format.
 The daemon parses the identifiers (logging unknown ones), latches the active
 set and republishes every transition over the `WatchFaults` / `ActiveFaults`
 gRPC methods; see [`contracts/daemon.proto`](../contracts/daemon.proto).
+
+## Calibration reports (report IDs 6 and 7)
+
+Vendor usage page `0xFF00`, usages:
+
+| Usage | Field | Logical range |
+| --- | --- | --- |
+| `0x05` | `CALIBRATION_MODULE` | 0..=1 |
+| `0x06` | `CALIBRATION_STATUS` | 0..=1 |
+
+The host starts a calibration by sending report ID `6` on the output endpoint:
+
+| Byte | Field | Values |
+| --- | --- | --- |
+| 0 | report ID | `6` |
+| 1 | module | `0` orientation, `1` position |
+
+While the calibration runs, the device does not send rotation reports. When it
+finishes, it sends report ID `7` on the input endpoint:
+
+| Byte | Field | Values |
+| --- | --- | --- |
+| 0 | report ID | `7` |
+| 1 | module | `0` orientation, `1` position |
+| 2 | status | `0` success, `1` failed |
+
+The daemon waits for the matching `Finished` report before completing the
+`CalibrateOrientationModule` gRPC call and rejects concurrent calls with
+`ALREADY_EXISTS`. The calibration procedure itself lives in
+`device/spatial/src/orientation/mod.rs` (`calibrate`).

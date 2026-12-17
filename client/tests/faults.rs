@@ -191,6 +191,7 @@ struct TestController {
     position: tokio::sync::broadcast::Sender<docking::reports::nav::Position>,
     log: tokio::sync::broadcast::Sender<()>,
     measurements: tokio::sync::broadcast::Sender<docking::reports::nav::RawRotationMeasurements>,
+    calibration: tokio::sync::broadcast::Sender<docking::reports::calibration::CalibrationFinished>,
 }
 
 impl Default for TestController {
@@ -201,6 +202,7 @@ impl Default for TestController {
             position: tokio::sync::broadcast::Sender::new(1),
             log: tokio::sync::broadcast::Sender::new(1),
             measurements: tokio::sync::broadcast::Sender::new(1),
+            calibration: tokio::sync::broadcast::Sender::new(1),
         }
     }
 }
@@ -229,6 +231,14 @@ impl ControllerEventSource for TestController {
     }
     fn active_faults(&self) -> Vec<FaultEvent> {
         self.faults.active()
+    }
+    fn subscribe_calibration(
+        &self,
+    ) -> tokio::sync::broadcast::Receiver<docking::reports::calibration::CalibrationFinished> {
+        self.calibration.subscribe()
+    }
+    fn request_calibration(&self) -> Result<(), String> {
+        Ok(())
     }
 }
 

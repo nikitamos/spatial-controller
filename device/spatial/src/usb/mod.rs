@@ -1,14 +1,22 @@
-use core::any::{Any, type_name};
+use core::any::type_name;
 
-use docking::{constants::USB_POLL_MS, reports::{HidReport, HidReportPacket}};
-use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel, signal::Signal};
-use embassy_time::Timer;
+use docking::{
+    constants::USB_POLL_MS,
+    reports::{HidReport, HidReportPacket, calibration},
+};
+use embassy_futures::join::join;
+use embassy_sync::{
+    blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel, signal::Signal,
+};
 use embassy_usb::{
     Builder,
-    class::hid::{Config, HidBootProtocol, HidReaderWriter, HidSubclass, State},
+    class::hid::{
+        Config, HidBootProtocol, HidReader, HidReaderWriter, HidSubclass, HidWriter, ReadError,
+        State,
+    },
     driver::Driver,
 };
-use zerocopy::IntoBytes;
+use zerocopy::FromBytes;
 
 use crate::{Module, ModuleBuilder, StaticStorage};
 
@@ -16,7 +24,7 @@ use crate::{Module, ModuleBuilder, StaticStorage};
 /// This corresponds to the maximal descriptor length
 pub const INPUT_BUFFER_SIZE: usize = 32;
 pub const OUTPUT_BUFFER_SIZE: usize = 32;
-pub const REPORT_DESCRIPTOR_SIZE: usize = 256;
+pub const REPORT_DESCRIPTOR_SIZE: usize = 512;
 type InputBuffer = [u8; INPUT_BUFFER_SIZE];
 type OutputBuffer = [u8; OUTPUT_BUFFER_SIZE];
 
@@ -33,13 +41,15 @@ impl<'s> StaticStorage for UsbHidStorage<'s> {
         comm: UsbHidSink {
             tx: Channel::new(),
             rx: Channel::new(),
+            calibration: Signal::new(),
         },
         report_descriptor: [0; REPORT_DESCRIPTOR_SIZE],
     };
 }
 
 pub struct UsbHidProvider<'d, D: Driver<'d>, const READ_N: usize, const WRITE_N: usize> {
-    rw: HidReaderWriter<'d, D, READ_N, WRITE_N>,
+    reader: HidReader<'d, D, READ_N>,
+    writer: HidWriter<'d, D, WRITE_N>,
     comm: &'static UsbHidSink,
 }
 
@@ -47,11 +57,17 @@ pub struct UsbHidProvider<'d, D: Driver<'d>, const READ_N: usize, const WRITE_N:
 pub struct UsbHidSink {
     tx: Channel<CriticalSectionRawMutex, (InputBuffer, usize), 8>,
     rx: Channel<CriticalSectionRawMutex, OutputBuffer, 4>,
+    /// Set when the host sends a calibration request over the OUT endpoint.
+    calibration: Signal<CriticalSectionRawMutex, ()>,
 }
 
 impl Default for UsbHidSink {
     fn default() -> Self {
-        Self { tx: Channel::new(), rx: Channel::new() }
+        Self {
+            tx: Channel::new(),
+            rx: Channel::new(),
+            calibration: Signal::new(),
+        }
     }
 }
 
@@ -60,7 +76,7 @@ impl UsbHidSink {
     pub fn send<T: HidReport>(&self, val: T) {
         let mut buf = InputBuffer::default();
         let packet = HidReportPacket::from(val);
-        let bytes = packet.as_bytes();
+        let bytes = packet.wire_bytes();
         if bytes.len() >= INPUT_BUFFER_SIZE - 1 {
             defmt::error!(
                 "failed to serialize report {}: buffer overflow (allocated {}b)",
@@ -70,14 +86,53 @@ impl UsbHidSink {
         } else {
             let end = bytes.len();
             buf[..end].copy_from_slice(bytes);
-            if let Err(embassy_sync::channel::TrySendError::Full(_msg)) = self.tx.try_send((buf, end)) { 
-                defmt::error!("failed to send report `{}`: queue is overfull", type_name::<T>());
+            if let Err(embassy_sync::channel::TrySendError::Full(_msg)) =
+                self.tx.try_send((buf, end))
+            {
+                defmt::error!(
+                    "failed to send report `{}`: queue is overfull",
+                    type_name::<T>()
+                );
             }
         }
     }
 
+    /// Records a calibration request received from the host.
+    pub fn request_calibration(&self) {
+        self.calibration.signal(());
+    }
+
+    /// Takes the pending calibration request, if the host sent one.
+    pub fn take_calibration_request(&self) -> bool {
+        self.calibration.try_take().is_some()
+    }
+
     async fn recv_from_device(&self) -> (InputBuffer, usize) {
         self.tx.receive().await
+    }
+}
+
+fn handle_out_report(comm: &'static UsbHidSink, report: &[u8]) {
+    let Some((&id, payload)) = report.split_first() else {
+        return;
+    };
+
+    if id != calibration::CalibrationRequest::REPORT_ID {
+        defmt::warn!("unknown output report id: {}", id);
+        return;
+    }
+
+    let Ok((request, _)) = calibration::CalibrationRequest::read_from_prefix(payload) else {
+        defmt::warn!("short calibration request report");
+        return;
+    };
+
+    match request.module() {
+        Ok(calibration::Module::Rotation) => comm.request_calibration(),
+        Ok(calibration::Module::Position) => {
+            defmt::warn!("calibration of the position module is not supported")
+        }
+        Err(raw) => defmt::warn!("unknown calibration module: {}", raw),
     }
 }
 
@@ -93,13 +148,37 @@ where
     }
     #[inline(always)]
     pub async fn serve(&mut self) -> ! {
-        let comm = self.comm();
-        loop {
-            let (value, size) = comm.recv_from_device().await;
-            if let Err(e) = self.rw.write(&value[..size]).await {
-                defmt::error!("Failed to send report: {}", e);
-            }
-        }
+        let Self {
+            reader,
+            writer,
+            comm,
+        } = self;
+        let comm: &'static UsbHidSink = *comm;
+        join(
+            async {
+                loop {
+                    let mut buf = [0u8; READ_N];
+                    match reader.read(&mut buf).await {
+                        Ok(size) => handle_out_report(comm, &buf[..size]),
+                        Err(ReadError::Disabled) => reader.ready().await,
+                        Err(error) => {
+                            defmt::error!("failed to read output report: {}", error)
+                        }
+                    }
+                }
+            },
+            async {
+                loop {
+                    let (value, size) = comm.recv_from_device().await;
+                    if let Err(e) = writer.write(&value[..size]).await {
+                        defmt::error!("Failed to send report: {}", e);
+                    }
+                }
+            },
+        )
+        .await;
+
+        unreachable!()
     }
     pub fn comm(&self) -> &'static UsbHidSink {
         self.comm
@@ -117,7 +196,7 @@ impl<'b, 'd, D: Driver<'d>> ModuleBuilder for UsbHidProviderBuilder<'b, 'd, D> {
 
     fn build(self, storage: &'static mut <Self::Target as Module>::Storage) -> Self::Target {
         storage.report_descriptor = self.report_descriptor;
-        let rw = HidReaderWriter::new(
+        let (reader, writer) = HidReaderWriter::new(
             self.builder,
             &mut storage.state,
             Config {
@@ -128,10 +207,12 @@ impl<'b, 'd, D: Driver<'d>> ModuleBuilder for UsbHidProviderBuilder<'b, 'd, D> {
                 hid_subclass: HidSubclass::No,
                 hid_boot_protocol: HidBootProtocol::None,
             },
-        );
+        )
+        .split();
 
         UsbHidProvider {
-            rw,
+            reader,
+            writer,
             comm: &storage.comm,
         }
     }

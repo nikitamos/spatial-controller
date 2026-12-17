@@ -59,6 +59,40 @@ Device compilation uses Clang with GCC headers to compile C code.
 This can be overridden using the `DEVICE_CC` and `DEVICE_CFLAGS` environment
 variables.
 
+## Blender add-on
+> [!WARNING]
+> This section was entirely written by AI
+
+The add-on in `blender/addon/spatial_controller` consumes the daemon's
+`RawRotations` gRPC stream. It rotates the selected objects with the device and
+stops on `Esc`; it no longer opens the USB HID device directly.
+
+1. Install the Python client and its gRPC dependencies (from the repository
+   root):
+   ```sh
+   uv sync --project blender
+   ```
+2. Symlink the add-on into Blender's user add-ons directory. Adjust the Blender
+   version if needed:
+   ```sh
+   ln -s "$PWD/blender/addon/spatial_controller" \
+       "$HOME/.config/blender/5.3/scripts/addons/spatial_controller"
+   ```
+3. Start the daemon (`make daemon-run`) or the hardware-free mock daemon
+   (`make mock-daemon`).
+4. In Blender, enable **Spatial Controller** in
+   `Edit > Preferences > Add-ons`, select one or more objects, then use
+   `3D View > Sidebar > Spatial > Start Rotation` or
+   `Object > Spatial Controller Rotate`.
+
+The daemon socket is the abstract name used by the other clients. It defaults
+to `spatial-daemon` and can be changed in the add-on preferences or with
+`SPATIAL_DAEMON_SOCKET`. If the add-on was copied instead of symlinked, point
+`SPATIAL_BLENDER_SRC` at `blender/src` and
+`SPATIAL_BLENDER_SITE_PACKAGES` at the matching `grpcio` installation. The
+virtual environment must be built for the Python version bundled with Blender;
+use `uv sync --project blender --python <version>` if they differ.
+
 ## Repository layout
 The repository is split into two VS Code (as well as Cargo) workspaces:
 one for device and one for the host development.

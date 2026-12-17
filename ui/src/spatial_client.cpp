@@ -49,6 +49,11 @@ std::unique_ptr<QGrpcCallReply> SpatialClient::lastLog()
     return m_client.LastLog(google::protobuf::Empty{});
 }
 
+std::unique_ptr<QGrpcCallReply> SpatialClient::calibrateOrientationModule()
+{
+    return m_client.CalibrateOrientationModule(google::protobuf::Empty{});
+}
+
 std::unique_ptr<QGrpcServerStream> SpatialClient::watchLogs(LogSeverity minSeverity)
 {
     LogFilter filter;

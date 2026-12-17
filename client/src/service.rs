@@ -5,12 +5,21 @@
 //! events it is interested in.
 
 use std::{
-    sync::{Arc, Mutex},
-    time::{SystemTime, UNIX_EPOCH},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use docking::reports::fault::{Kind as DockingFaultKind, Module as DockingModule};
-use tokio::{net::UnixListener, sync::broadcast::Receiver};
+use docking::reports::{
+    calibration,
+    fault::{Kind as DockingFaultKind, Module as DockingModule},
+};
+use tokio::{
+    net::UnixListener,
+    sync::broadcast::{self, Receiver},
+};
 use tokio_stream::{
     Stream, StreamExt,
     wrappers::{BroadcastStream, UnixListenerStream, errors::BroadcastStreamRecvError},
@@ -20,8 +29,8 @@ use tonic::{Request, Response, Status, transport::Server};
 use crate::{
     ControllerEventSource, ControllerHandle, FaultEvent, daemon,
     grpc::contracts::{
-        Fault, FaultFilter, FaultKind, FaultSnapshot, LogEntry, LogFilter, LogSeverity, ModuleId,
-        RawPosition, RawRotation, RotationMeasurement,
+        CalibrationResult, CalibrationStatus, Fault, FaultFilter, FaultKind, FaultSnapshot,
+        LogEntry, LogFilter, LogSeverity, ModuleId, RawPosition, RawRotation, RotationMeasurement,
         spatial_controller_daemon_server::{
             SpatialControllerDaemon, SpatialControllerDaemonServer,
         },
@@ -30,6 +39,9 @@ use crate::{
 
 const LOG_ORIGIN: &str = "host-daemon";
 
+/// How long the daemon waits for the device to finish a calibration.
+const CALIBRATION_TIMEOUT: Duration = Duration::from_secs(15);
+
 type ResponseStream<T> =
     Box<dyn Stream<Item = Result<T, tonic::Status>> + Unpin + Send + Sync + 'static>;
 
@@ -37,6 +49,7 @@ type ResponseStream<T> =
 #[derive(Clone)]
 pub struct DaemonState {
     last_log: Arc<Mutex<LogEntry>>,
+    calibration_busy: Arc<AtomicBool>,
 }
 
 impl Default for DaemonState {
@@ -50,7 +63,19 @@ impl Default for DaemonState {
 
         Self {
             last_log: Arc::new(Mutex::new(last_log)),
+            calibration_busy: Arc::new(AtomicBool::new(false)),
         }
+    }
+}
+
+/// Releases the calibration lock when the RPC completes or is cancelled.
+struct CalibrationGuard {
+    busy: Arc<AtomicBool>,
+}
+
+impl Drop for CalibrationGuard {
+    fn drop(&mut self) {
+        self.busy.store(false, Ordering::Release);
     }
 }
 
@@ -65,6 +90,16 @@ impl DaemonState {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
+    }
+
+    /// Claim the single calibration slot, or return `None` if one is running.
+    fn begin_calibration(&self) -> Option<CalibrationGuard> {
+        self.calibration_busy
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| CalibrationGuard {
+                busy: self.calibration_busy.clone(),
+            })
     }
 }
 
@@ -254,6 +289,71 @@ impl<C: ControllerEventSource + Clone> SpatialControllerDaemon for SpatialServic
             .collect();
 
         Ok(Response::new(FaultSnapshot { faults }))
+    }
+
+    async fn calibrate_orientation_module(
+        &self,
+        _request: Request<()>,
+    ) -> Result<Response<CalibrationResult>, Status> {
+        let guard = self.state.begin_calibration().ok_or_else(|| {
+            Status::already_exists("an orientation module calibration is already in progress")
+        })?;
+
+        // Subscribe before asking the device, so a fast completion cannot race
+        // past the receiver.
+        let mut completions = self.controller.subscribe_calibration();
+        self.controller
+            .request_calibration()
+            .map_err(|error| Status::unavailable(format!("cannot request calibration: {error}")))?;
+
+        let result = tokio::time::timeout(CALIBRATION_TIMEOUT, async {
+            loop {
+                match completions.recv().await {
+                    Ok(report) => {
+                        let module = report.module().map_err(|raw| {
+                            Status::internal(format!(
+                                "device reported unknown calibration module {raw}"
+                            ))
+                        })?;
+                        let status = report.status().map_err(|raw| {
+                            Status::internal(format!(
+                                "device reported unknown calibration status {raw}"
+                            ))
+                        })?;
+
+                        return Ok::<CalibrationResult, Status>(CalibrationResult {
+                            module: match module {
+                                calibration::Module::Rotation => ModuleId::Rotation as i32,
+                                calibration::Module::Position => ModuleId::Position as i32,
+                            },
+                            status: match status {
+                                calibration::Status::Success => CalibrationStatus::Success as i32,
+                                calibration::Status::Failed => CalibrationStatus::Failed as i32,
+                            },
+                        });
+                    }
+                    Err(broadcast::error::RecvError::Lagged(count)) => {
+                        tracing::warn!(count, "calibration reports were lost");
+                    }
+                    Err(broadcast::error::RecvError::Closed) => {
+                        return Err(Status::unavailable(
+                            "the controller stopped while calibrating",
+                        ));
+                    }
+                }
+            }
+        })
+        .await;
+
+        drop(guard);
+
+        match result {
+            Ok(Ok(result)) => Ok(Response::new(result)),
+            Ok(Err(status)) => Err(status),
+            Err(_) => Err(Status::deadline_exceeded(
+                "the device did not finish calibration in time",
+            )),
+        }
     }
 }
 

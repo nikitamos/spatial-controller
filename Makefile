@@ -37,7 +37,7 @@ UI_BUILD_TYPE ?= Debug
 # Abstract Unix socket name shared by the daemon, mock daemon, and UI.
 DAEMON_SOCKET ?= spatial-daemon
 
-.PHONY: daemon daemon-run mock-daemon host-test python-protos python-test ui-configure ui-build ui-run ui-test test compile_commands
+.PHONY: daemon daemon-run mock-daemon host-test python-protos python-test ui-configure ui-build ui-run ui-test test compile_commands dashboard
 
 daemon: ## Build the daemon
 	$(CARGO) build -p client
@@ -88,3 +88,10 @@ hid-descriptor: ## Rebuild HID descriptor for the device
 help: ## Show this help message
 	@grep -hE '^[a-zA-Z0-9_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
 		awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-18s\033[0m %s\n", $$1, $$2}'
+
+dashboard: ## Runs monitor of magnetic field and rotating cube demo
+	cd blender && \
+	$(UV) run --with matplotlib scripts/plot_field.py &
+	cd blender && \
+	$(UV) run --with matplotlib --with numpy scripts/demo_2dof.py & \
+	wait

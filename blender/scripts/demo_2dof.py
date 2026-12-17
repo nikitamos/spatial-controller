@@ -195,15 +195,17 @@ class NearestPose:
 
 
 class Tracker:
-    """Hysteresis-aware pose tracker with optional EMA smoothing.
+    """Hysteresis selection + interpolation among close candidates + EMA.
 
-    Among top-K candidates by field, pick the one minimising
-        score = field_dist + w * (|dyaw|/20 + |dpitch|/3)
-    where dyaw/dpitch are angular distances from the previous output.
-
-    w = 10 (sigma per bin) is calibrated so that small field noise cannot
-    flip between poses far apart in angle, while real motion (which moves
-    the field by tens-to-hundreds of sigma) still tracks.
+    Three stages per sample:
+      1. Hysteresis: among top-K by field, pick the pose minimizing
+         field_dist + w * (|dyaw|/20 + |dpitch|/3).  This prevents
+         flipping between ambiguous poses (yaw=20/280, etc).
+      2. Interpolation: weighted average (weight 1/d) over candidates
+         that are close to the winner in angle (<30 deg) and field
+         (<3 * winner_dist).  Smooths the bin transitions.
+      3. EMA: yaw = prev + smooth*(new - prev)  (same for pitch).
+         Optional final smoothing.
     """
 
     def __init__(
@@ -211,12 +213,14 @@ class Tracker:
         nn: NearestPose,
         hysteresis_weight: float = 10.0,
         top_k: int = 6,
-        smooth: float = 0.6,  # 1.0 = no EMA smoothing, 0.5 = mild
+        smooth: float = 0.7,
+        interpolate: bool = True,
     ):
         self.nn = nn
         self.k = top_k
         self.w = hysteresis_weight
         self.smooth = smooth
+        self.interpolate = interpolate
         self.prev_yaw: float | None = None
         self.prev_pitch: float | None = None
 
@@ -225,22 +229,51 @@ class Tracker:
         if not candidates:
             return None
 
+        # --- Stage 1: hysteresis selection ---
         if self.prev_yaw is None:
-            pose, dist, ratio = candidates[0]
+            winner_pose, winner_dist, winner_ratio = candidates[0]
         else:
             best = None
             for pose, d, r in candidates:
-                dyaw = abs(angle_diff_deg(pose["yaw_deg"], self.prev_yaw))
-                dpitch = abs(angle_diff_deg(pose["pitch_deg"], self.prev_pitch))
-                score = d + self.w * (dyaw / 20.0 + dpitch / 3.0)
+                dy = abs(angle_diff_deg(pose["yaw_deg"], self.prev_yaw))
+                dp = abs(angle_diff_deg(pose["pitch_deg"], self.prev_pitch))
+                score = d + self.w * (dy / 20.0 + dp / 3.0)
                 if best is None or score < best[0]:
                     best = (score, pose, d, r)
-            _, pose, dist, ratio = best
+            _, winner_pose, winner_dist, winner_ratio = best
 
-        yaw = pose["yaw_deg"]
-        pitch = pose["pitch_deg"]
+        wy = winner_pose["yaw_deg"]
+        wp = winner_pose["pitch_deg"]
 
-        # Optional EMA smoothing (skip on first sample)
+        # --- Stage 2: interpolation ---
+        if self.interpolate:
+            close = [(winner_pose, winner_dist)]
+            for p, d, _ in candidates:
+                if p is winner_pose:
+                    continue
+                if (
+                    abs(angle_diff_deg(p["yaw_deg"], wy)) < 30.0
+                    and abs(angle_diff_deg(p["pitch_deg"], wp)) < 30.0
+                    and d < winner_dist * 3.0
+                ):
+                    close.append((p, d))
+            if len(close) >= 2:
+                weights = [1.0 / (d + 1e-6) for _, d in close]
+                total = sum(weights)
+                yaw = wy + sum(
+                    w * angle_diff_deg(p["yaw_deg"], wy)
+                    for (p, _), w in zip(close, weights)
+                ) / total
+                pitch = wp + sum(
+                    w * angle_diff_deg(p["pitch_deg"], wp)
+                    for (p, _), w in zip(close, weights)
+                ) / total
+            else:
+                yaw, pitch = wy, wp
+        else:
+            yaw, pitch = wy, wp
+
+        # --- Stage 3: EMA smoothing ---
         if self.prev_yaw is not None and self.smooth < 1.0:
             yaw = self.prev_yaw + self.smooth * angle_diff_deg(yaw, self.prev_yaw)
             pitch = self.prev_pitch + self.smooth * angle_diff_deg(
@@ -249,7 +282,7 @@ class Tracker:
 
         self.prev_yaw = yaw
         self.prev_pitch = pitch
-        return yaw, pitch, dist, ratio
+        return yaw, pitch, winner_dist, winner_ratio
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -271,7 +304,13 @@ def main(argv: list[str] | None = None) -> int:
     sensors = _resolve_sensors(args.sensors, poses)
     sigma = _sensor_noise(poses, sensors)
     nn = NearestPose(poses, sensors, sigma)
-    tracker = Tracker(nn, hysteresis_weight=10.0, top_k=6, smooth=1.0)
+    tracker = Tracker(
+        nn,
+        hysteresis_weight=10.0,
+        top_k=6,
+        smooth=0.7,
+        interpolate=True,
+    )
     print(f"loaded {len(poses)} poses, sensors: {', '.join(sensors)}")
     print(f"socket: {socket_path}")
 

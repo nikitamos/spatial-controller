@@ -75,6 +75,26 @@ class SpatialControllerDaemonStub:
                 request_serializer=google_dot_protobuf_dot_empty__pb2.Empty.SerializeToString,
                 response_deserializer=daemon__pb2.CalibrationResult.FromString,
                 _registered_method=True)
+        self.CalibrateShiftModule = channel.unary_unary(
+                '/some.spatial.daemon.SpatialControllerDaemon/CalibrateShiftModule',
+                request_serializer=google_dot_protobuf_dot_empty__pb2.Empty.SerializeToString,
+                response_deserializer=daemon__pb2.CalibrationResult.FromString,
+                _registered_method=True)
+        self.UploadCalibrationProfile = channel.unary_unary(
+                '/some.spatial.daemon.SpatialControllerDaemon/UploadCalibrationProfile',
+                request_serializer=daemon__pb2.CalibrationProfile.SerializeToString,
+                response_deserializer=google_dot_protobuf_dot_empty__pb2.Empty.FromString,
+                _registered_method=True)
+        self.DownloadCalibrationProfile = channel.unary_unary(
+                '/some.spatial.daemon.SpatialControllerDaemon/DownloadCalibrationProfile',
+                request_serializer=google_dot_protobuf_dot_empty__pb2.Empty.SerializeToString,
+                response_deserializer=daemon__pb2.CalibrationProfile.FromString,
+                _registered_method=True)
+        self.ResetDevice = channel.unary_unary(
+                '/some.spatial.daemon.SpatialControllerDaemon/ResetDevice',
+                request_serializer=google_dot_protobuf_dot_empty__pb2.Empty.SerializeToString,
+                response_deserializer=google_dot_protobuf_dot_empty__pb2.Empty.FromString,
+                _registered_method=True)
 
 
 class SpatialControllerDaemonServicer:
@@ -99,7 +119,8 @@ class SpatialControllerDaemonServicer:
         raise NotImplementedError('Method not implemented!')
 
     def RotationMagneticField(self, request, context):
-        """Missing associated documentation comment in .proto file."""
+        """rpc AbsoluteRotationQuaternions(google.protobuf.Empty) returns
+        """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
@@ -132,6 +153,33 @@ class SpatialControllerDaemonServicer:
         / completes when the device reports that calibration finished. Only one
         / calibration may run at a time; a concurrent call fails with
         / `ALREADY_EXISTS`.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def CalibrateShiftModule(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def UploadCalibrationProfile(self, request, context):
+        """Uploads calibration profile to the device
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def DownloadCalibrationProfile(self, request, context):
+        """Downloads calibration profile from the device
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def ResetDevice(self, request, context):
+        """/ Asks the device to reset
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -179,6 +227,26 @@ def add_SpatialControllerDaemonServicer_to_server(servicer, server):
                     servicer.CalibrateOrientationModule,
                     request_deserializer=google_dot_protobuf_dot_empty__pb2.Empty.FromString,
                     response_serializer=daemon__pb2.CalibrationResult.SerializeToString,
+            ),
+            'CalibrateShiftModule': grpc.unary_unary_rpc_method_handler(
+                    servicer.CalibrateShiftModule,
+                    request_deserializer=google_dot_protobuf_dot_empty__pb2.Empty.FromString,
+                    response_serializer=daemon__pb2.CalibrationResult.SerializeToString,
+            ),
+            'UploadCalibrationProfile': grpc.unary_unary_rpc_method_handler(
+                    servicer.UploadCalibrationProfile,
+                    request_deserializer=daemon__pb2.CalibrationProfile.FromString,
+                    response_serializer=google_dot_protobuf_dot_empty__pb2.Empty.SerializeToString,
+            ),
+            'DownloadCalibrationProfile': grpc.unary_unary_rpc_method_handler(
+                    servicer.DownloadCalibrationProfile,
+                    request_deserializer=google_dot_protobuf_dot_empty__pb2.Empty.FromString,
+                    response_serializer=daemon__pb2.CalibrationProfile.SerializeToString,
+            ),
+            'ResetDevice': grpc.unary_unary_rpc_method_handler(
+                    servicer.ResetDevice,
+                    request_deserializer=google_dot_protobuf_dot_empty__pb2.Empty.FromString,
+                    response_serializer=google_dot_protobuf_dot_empty__pb2.Empty.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -397,6 +465,114 @@ class SpatialControllerDaemon:
             '/some.spatial.daemon.SpatialControllerDaemon/CalibrateOrientationModule',
             google_dot_protobuf_dot_empty__pb2.Empty.SerializeToString,
             daemon__pb2.CalibrationResult.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def CalibrateShiftModule(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/some.spatial.daemon.SpatialControllerDaemon/CalibrateShiftModule',
+            google_dot_protobuf_dot_empty__pb2.Empty.SerializeToString,
+            daemon__pb2.CalibrationResult.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def UploadCalibrationProfile(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/some.spatial.daemon.SpatialControllerDaemon/UploadCalibrationProfile',
+            daemon__pb2.CalibrationProfile.SerializeToString,
+            google_dot_protobuf_dot_empty__pb2.Empty.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def DownloadCalibrationProfile(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/some.spatial.daemon.SpatialControllerDaemon/DownloadCalibrationProfile',
+            google_dot_protobuf_dot_empty__pb2.Empty.SerializeToString,
+            daemon__pb2.CalibrationProfile.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def ResetDevice(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/some.spatial.daemon.SpatialControllerDaemon/ResetDevice',
+            google_dot_protobuf_dot_empty__pb2.Empty.SerializeToString,
+            google_dot_protobuf_dot_empty__pb2.Empty.FromString,
             options,
             channel_credentials,
             insecure,

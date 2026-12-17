@@ -8,7 +8,7 @@ use std::{
     path::Path,
     pin::Pin,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -23,9 +23,9 @@ use tokio_stream::{
 use tonic::{Request, Response, Status, transport::Server};
 
 use crate::grpc::contracts::{
-    CalibrationResult, CalibrationStatus, Fault, FaultFilter, FaultKind, FaultSnapshot, LogEntry,
-    LogFilter, LogSeverity, ModuleId, PositionModuleFault, RawPosition, RawRotation,
-    RotationMeasurement, RotationModuleFault, RotationSensorId, fault,
+    CalibrationProfile, CalibrationResult, CalibrationStatus, Fault, FaultFilter, FaultKind,
+    FaultSnapshot, LogEntry, LogFilter, LogSeverity, ModuleId, PositionModuleFault, Quaternion,
+    RawPosition, RawRotation, RotationMeasurement, RotationModuleFault, RotationSensorId, fault,
     spatial_controller_daemon_server::{SpatialControllerDaemon, SpatialControllerDaemonServer},
 };
 
@@ -37,6 +37,19 @@ type ResponseStream<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send + '
 #[derive(Debug, Default, Clone)]
 pub struct MockDaemon {
     calibration_busy: Arc<AtomicBool>,
+    calibration_profile: Arc<Mutex<Option<CalibrationProfile>>>,
+}
+
+/// Deterministic profile returned before the client uploads or calibrates one.
+fn default_profile() -> CalibrationProfile {
+    CalibrationProfile {
+        tle_x: -0.104198,
+        tle_y: -0.036746,
+        tle_z: 0.036746,
+        mlx_x: -0.062323,
+        mlx_y: -0.128542,
+        mlx_z: -0.013726,
+    }
 }
 
 fn severity_cycle(step: u64) -> LogSeverity {
@@ -138,10 +151,18 @@ impl SpatialControllerDaemon for MockDaemon {
                 ticker.tick().await;
                 step = step.wrapping_add(1);
 
+                // Deterministic unit quaternion rotating around Z.
+                let half_angle = step as f64 * 0.01;
                 let rotation = RawRotation {
                     raw_x: step,
                     raw_y: step.wrapping_mul(2),
                     raw_z: step.wrapping_mul(3),
+                    quat: Some(Quaternion {
+                        x: 0.0,
+                        y: 0.0,
+                        z: half_angle.sin(),
+                        w: half_angle.cos(),
+                    }),
                 };
 
                 if tx.send(Ok(rotation)).await.is_err() {
@@ -303,10 +324,53 @@ impl SpatialControllerDaemon for MockDaemon {
         // Simulate the device-side calibration duration.
         tokio::time::sleep(Duration::from_millis(200)).await;
 
+        *self
+            .calibration_profile
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(default_profile());
+
         Ok(Response::new(CalibrationResult {
             module: ModuleId::Rotation as i32,
             status: CalibrationStatus::Success as i32,
         }))
+    }
+
+    async fn calibrate_shift_module(
+        &self,
+        _request: Request<()>,
+    ) -> Result<Response<CalibrationResult>, Status> {
+        // No-op stub; see SHIFT-CALIBRATION-PROMPT.md.
+        Err(Status::unimplemented(
+            "shift module calibration is not implemented yet",
+        ))
+    }
+
+    async fn upload_calibration_profile(
+        &self,
+        request: Request<CalibrationProfile>,
+    ) -> Result<Response<()>, Status> {
+        let profile = request.into_inner();
+        *self
+            .calibration_profile
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(profile);
+        Ok(Response::new(()))
+    }
+
+    async fn download_calibration_profile(
+        &self,
+        _request: Request<()>,
+    ) -> Result<Response<CalibrationProfile>, Status> {
+        let profile = self
+            .calibration_profile
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(default_profile);
+        Ok(Response::new(profile))
+    }
+
+    async fn reset_device(&self, _request: Request<()>) -> Result<Response<()>, Status> {
+        Ok(Response::new(()))
     }
 }
 

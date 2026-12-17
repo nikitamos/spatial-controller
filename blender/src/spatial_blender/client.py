@@ -94,3 +94,31 @@ class SpatialClient:
         return self._stub.CalibrateOrientationModule(
             empty_pb2.Empty(), timeout=timeout
         )
+
+    def calibrate_shift_module(
+        self, timeout: float = 10.0
+    ) -> daemon_pb2.CalibrationResult:
+        """Run the shift module calibration (currently an unimplemented stub)."""
+
+        return self._stub.CalibrateShiftModule(empty_pb2.Empty(), timeout=timeout)
+
+    def upload_calibration_profile(
+        self,
+        profile: daemon_pb2.CalibrationProfile,
+        timeout: float = 5.0,
+    ) -> None:
+        """Upload a calibration profile to the device and store it on the host."""
+
+        self._stub.UploadCalibrationProfile(profile, timeout=timeout)
+
+    def download_calibration_profile(
+        self, timeout: float = 5.0
+    ) -> daemon_pb2.CalibrationProfile:
+        """Download the device's current calibration profile."""
+
+        return self._stub.DownloadCalibrationProfile(empty_pb2.Empty(), timeout=timeout)
+
+    def reset_device(self, timeout: float = 5.0) -> None:
+        """Ask the device to reset."""
+
+        self._stub.ResetDevice(empty_pb2.Empty(), timeout=timeout)

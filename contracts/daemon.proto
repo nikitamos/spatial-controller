@@ -6,10 +6,23 @@ import "google/protobuf/empty.proto";
 // Measurements
 // ---------------------------------------------------------------------------
 
+// Hamilton convention (right-handed): q = w + xi + yj + zk
+message Quaternion {
+  double x = 1;
+  double y = 2;
+  double z = 3;
+  double w = 4; // Scalar component
+}
+
 message RawRotation {
+  // Euler X angle
   int32 raw_x = 1;
+  // Euler Y angle
   int32 raw_y = 2;
+  // Euler z angle
   int32 raw_z = 3;
+  // Rotation expressed as a normalized right-handed quaternion
+  Quaternion quat = 4;
 }
 
 message RawPosition {
@@ -19,12 +32,12 @@ message RawPosition {
 }
 
 message RotationMeasurement {
-  float tle_x             = 1;
-  float tle_y             = 2;
-  float tle_z             = 3;
-  float mlx_x             = 4;
-  float mlx_y             = 5;
-  float mlx_z             = 6;
+  float  tle_x            = 1;
+  float  tle_y            = 2;
+  float  tle_z            = 3;
+  float  mlx_x            = 4;
+  float  mlx_y            = 5;
+  float  mlx_z            = 6;
   uint64 timestamp_micros = 7;
 }
 
@@ -47,18 +60,18 @@ message RotationMeasurement {
 enum ModuleId {
   MODULE_ID_UNSPECIFIED = 0;
   /// Orientation module: TLE493D and MLX90393 magnetometers.
-  MODULE_ID_ROTATION    = 1;
+  MODULE_ID_ROTATION = 1;
   /// Position module: five linear sensors.
-  MODULE_ID_POSITION    = 2;
+  MODULE_ID_POSITION = 2;
 }
 
 /// Sensor of the orientation module.
 enum RotationSensorId {
   ROTATION_SENSOR_ID_UNSPECIFIED = 0;
   /// Infineon TLE493D on I2C1.
-  ROTATION_SENSOR_ID_TLE493D   = 1;
+  ROTATION_SENSOR_ID_TLE493D = 1;
   /// Melexis MLX90393 on I2C2.
-  ROTATION_SENSOR_ID_MLX90393  = 2;
+  ROTATION_SENSOR_ID_MLX90393 = 2;
 }
 
 /// Why a sensor is faulted.
@@ -72,7 +85,7 @@ enum FaultKind {
   /// The sensor answered, but the sample failed validation: non-finite
   /// values, impossible axis combinations, stale or otherwise meaningless
   /// data.
-  FAULT_KIND_INVALID_DATA        = 2;
+  FAULT_KIND_INVALID_DATA = 2;
 }
 
 /// A fault of one sensor of the orientation module.
@@ -97,7 +110,7 @@ message Fault {
     PositionModuleFault position = 2;
   }
   /// True when the fault was raised, false when it was cleared.
-  bool   active           = 3;
+  bool active = 3;
   /// Host time of the transition, microseconds since the Unix epoch.
   uint64 timestamp_micros = 4;
 }
@@ -121,15 +134,15 @@ message FaultSnapshot {
 enum CalibrationStatus {
   CALIBRATION_STATUS_UNSPECIFIED = 0;
   /// The calibration completed and the new offsets were installed.
-  CALIBRATION_STATUS_SUCCESS     = 1;
+  CALIBRATION_STATUS_SUCCESS = 1;
   /// The calibration failed; the previous offsets are still in use.
-  CALIBRATION_STATUS_FAILED      = 2;
+  CALIBRATION_STATUS_FAILED = 2;
 }
 
 /// Result of a calibration run.
 message CalibrationResult {
   /// Module that was calibrated.
-  ModuleId          module = 1;
+  ModuleId module = 1;
   /// Whether the calibration completed.
   CalibrationStatus status = 2;
 }
@@ -155,7 +168,15 @@ message LogEntry {
 
 message LogFilter {
   LogSeverity min_severity = 1;
+}
 
+message CalibrationProfile {
+  float tle_x = 1;
+  float tle_y = 2;
+  float tle_z = 3;
+  float mlx_x = 4;
+  float mlx_y = 5;
+  float mlx_z = 6;
 }
 
 service SpatialControllerDaemon {
@@ -163,6 +184,7 @@ service SpatialControllerDaemon {
   rpc LastLog(google.protobuf.Empty) returns (LogEntry);
 
   rpc RawRotations(google.protobuf.Empty) returns (stream RawRotation);
+  // rpc AbsoluteRotationQuaternions(google.protobuf.Empty) returns
   rpc RotationMagneticField(google.protobuf.Empty) returns (stream RotationMeasurement);
   rpc RawPositions(google.protobuf.Empty) returns (stream RawPosition);
 
@@ -179,4 +201,13 @@ service SpatialControllerDaemon {
   /// calibration may run at a time; a concurrent call fails with
   /// `ALREADY_EXISTS`.
   rpc CalibrateOrientationModule(google.protobuf.Empty) returns (CalibrationResult);
+  rpc CalibrateShiftModule(google.protobuf.Empty) returns (CalibrationResult);
+
+  // Uploads calibration profile to the device
+  rpc UploadCalibrationProfile(CalibrationProfile) returns (google.protobuf.Empty);
+  // Downloads calibration profile from the device
+  rpc DownloadCalibrationProfile(google.protobuf.Empty) returns (CalibrationProfile);
+
+  /// Asks the device to reset
+  rpc ResetDevice(google.protobuf.Empty) returns (google.protobuf.Empty);
 }

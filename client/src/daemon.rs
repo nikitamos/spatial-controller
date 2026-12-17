@@ -2,16 +2,20 @@
 
 use std::{path::Path, process::exit, time::Duration};
 
-use docking::{constants::ORIENTATION_DELAY, reports::{
-    fault::{Module as FaultModule, RotationSensor},
-    nav::{Position, RawRotationMeasurements, Rotation},
-}};
+use docking::{
+    constants::ORIENTATION_DELAY,
+    reports::{
+        calibration,
+        fault::{Module as FaultModule, RotationSensor},
+        nav::{Position, RawRotationMeasurements, Rotation},
+    },
+};
 
 use crate::{
     Controller, FaultEvent,
     grpc::contracts::{
-        Fault, FaultKind, PositionModuleFault, RawPosition, RawRotation, RotationMeasurement,
-        RotationModuleFault, RotationSensorId, fault,
+        CalibrationProfile, Fault, FaultKind, PositionModuleFault, Quaternion, RawPosition,
+        RawRotation, RotationMeasurement, RotationModuleFault, RotationSensorId, fault,
     },
     service::{DaemonState, SpatialService},
 };
@@ -42,6 +46,36 @@ pub fn raw_rotation(rotation: Rotation) -> RawRotation {
         raw_x: rotation.rx as i32,
         raw_y: rotation.ry as i32,
         raw_z: rotation.rz as i32,
+        quat: Some(Quaternion {
+            x: rotation.qx as f64,
+            y: rotation.qy as f64,
+            z: rotation.qz as f64,
+            w: rotation.qw as f64,
+        }),
+    }
+}
+
+/// Convert a calibration profile reported by the device into its gRPC form.
+pub fn calibration_profile_to_proto(profile: &calibration::Profile) -> CalibrationProfile {
+    CalibrationProfile {
+        tle_x: profile.tle_x,
+        tle_y: profile.tle_y,
+        tle_z: profile.tle_z,
+        mlx_x: profile.mlx_x,
+        mlx_y: profile.mlx_y,
+        mlx_z: profile.mlx_z,
+    }
+}
+
+/// Convert a gRPC calibration profile into the device-side representation.
+pub fn calibration_profile_from_proto(profile: &CalibrationProfile) -> calibration::Profile {
+    calibration::Profile {
+        tle_x: profile.tle_x,
+        tle_y: profile.tle_y,
+        tle_z: profile.tle_z,
+        mlx_x: profile.mlx_x,
+        mlx_y: profile.mlx_y,
+        mlx_z: profile.mlx_z,
     }
 }
 

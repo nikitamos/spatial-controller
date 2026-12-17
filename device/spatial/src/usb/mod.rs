@@ -16,9 +16,13 @@ use embassy_usb::{
     },
     driver::Driver,
 };
+use glam::Vec3;
 use zerocopy::FromBytes;
 
-use crate::{Module, ModuleBuilder, StaticStorage};
+use crate::{
+    Module, ModuleBuilder, StaticStorage,
+    orientation::{install_orientation_offsets, orientation_offsets},
+};
 
 /// Determines the size of the buffer used by IN endpoints
 /// This corresponds to the maximal descriptor length
@@ -117,22 +121,58 @@ fn handle_out_report(comm: &'static UsbHidSink, report: &[u8]) {
         return;
     };
 
-    if id != calibration::CalibrationRequest::REPORT_ID {
-        defmt::warn!("unknown output report id: {}", id);
-        return;
-    }
+    match id {
+        calibration::CalibrationRequest::REPORT_ID => {
+            let Ok((request, _)) = calibration::CalibrationRequest::read_from_prefix(payload)
+            else {
+                defmt::warn!("short calibration request report");
+                return;
+            };
 
-    let Ok((request, _)) = calibration::CalibrationRequest::read_from_prefix(payload) else {
-        defmt::warn!("short calibration request report");
-        return;
-    };
-
-    match request.module() {
-        Ok(calibration::Module::Rotation) => comm.request_calibration(),
-        Ok(calibration::Module::Position) => {
-            defmt::warn!("calibration of the position module is not supported")
+            match request.module() {
+                Ok(calibration::Module::Rotation) => comm.request_calibration(),
+                Ok(calibration::Module::Position) => {
+                    defmt::warn!("calibration of the position module is not supported")
+                }
+                Err(raw) => defmt::warn!("unknown calibration module: {}", raw),
+            }
         }
-        Err(raw) => defmt::warn!("unknown calibration module: {}", raw),
+        calibration::ProfileUpload::REPORT_ID => {
+            let Ok((upload, _)) = calibration::ProfileUpload::read_from_prefix(payload) else {
+                defmt::warn!("short calibration profile upload report");
+                return;
+            };
+            let profile = upload.profile();
+            install_orientation_offsets(
+                Vec3::new(profile.tle_x, profile.tle_y, profile.tle_z),
+                Vec3::new(profile.mlx_x, profile.mlx_y, profile.mlx_z),
+            );
+            defmt::info!("calibration profile installed");
+        }
+        calibration::ProfileRequest::REPORT_ID => {
+            if calibration::ProfileRequest::read_from_prefix(payload).is_err() {
+                defmt::warn!("short calibration profile request report");
+                return;
+            }
+            let (tle, mlx) = orientation_offsets();
+            comm.send(calibration::ProfileReport::from(calibration::Profile {
+                tle_x: tle.x,
+                tle_y: tle.y,
+                tle_z: tle.z,
+                mlx_x: mlx.x,
+                mlx_y: mlx.y,
+                mlx_z: mlx.z,
+            }));
+        }
+        calibration::ResetRequest::REPORT_ID => {
+            if calibration::ResetRequest::read_from_prefix(payload).is_err() {
+                defmt::warn!("short device reset request report");
+                return;
+            }
+            defmt::warn!("device reset requested by host");
+            cortex_m::peripheral::SCB::sys_reset();
+        }
+        _ => defmt::warn!("unknown output report id: {}", id),
     }
 }
 

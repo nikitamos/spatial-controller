@@ -1,4 +1,5 @@
 use core::{
+    cell::RefCell,
     f32,
     marker::PhantomData,
     sync::atomic::{AtomicBool, Ordering::Relaxed},
@@ -18,6 +19,7 @@ use docking::{
 };
 use embassy_futures::join::join;
 use embassy_stm32::{exti::ExtiInput, gpio::Input, mode::Async};
+use embassy_sync::blocking_mutex::{Mutex as BlockingMutex, raw::CriticalSectionRawMutex};
 use embassy_time::{Delay, Duration, Instant, Timer};
 use embedded_hal::i2c::I2c;
 use glam::{I16Vec3, IVec3, Vec3};
@@ -49,6 +51,38 @@ pub const TLE_HARD_IRON_OFFSET_MT: Vec3 = Vec3::new(-0.104198, -0.036746, 0.0367
 /// PCB/soft-iron bias and Earth's field, all constant because the sensor is
 /// fixed to the lab frame — is removed by subtracting this vector.
 pub const MLX_HARD_IRON_OFFSET_MT: Vec3 = Vec3::new(-0.062323, -0.128542, -0.013726);
+
+/// Offsets currently applied to the orientation sensors.
+#[derive(Clone, Copy)]
+struct SensorOffsets {
+    tle: Vec3,
+    mlx: Vec3,
+}
+
+const INITIAL_OFFSETS: SensorOffsets = SensorOffsets {
+    tle: TLE_HARD_IRON_OFFSET_MT,
+    mlx: MLX_HARD_IRON_OFFSET_MT,
+};
+
+/// Shared between the USB OUT handler (profile upload/download) and the
+/// orientation polling loop.
+static OFFSETS: BlockingMutex<CriticalSectionRawMutex, RefCell<SensorOffsets>> =
+    BlockingMutex::new(RefCell::new(INITIAL_OFFSETS));
+
+/// Read the calibration offsets currently applied to the sensors.
+pub fn orientation_offsets() -> (Vec3, Vec3) {
+    OFFSETS.lock(|offsets| {
+        let offsets = offsets.borrow();
+        (offsets.tle, offsets.mlx)
+    })
+}
+
+/// Replace the calibration offsets applied to the sensors.
+pub fn install_orientation_offsets(tle: Vec3, mlx: Vec3) {
+    OFFSETS.lock(|offsets| {
+        *offsets.borrow_mut() = SensorOffsets { tle, mlx };
+    });
+}
 
 pub struct OrientationModule<I: I2c + 'static, M: I2c + 'static> {
     sink: &'static UsbHidSink,
@@ -154,18 +188,27 @@ async fn fetch_readings<I: I2c + 'static, M: I2c + 'static>(
     let mut send_raw = true;
     let mut tle_fault = FaultLatch::new(FaultSensor::Tle493d);
     let mut mlx_fault = FaultLatch::new(FaultSensor::Mlx90393);
-    let mut tle_offset = TLE_HARD_IRON_OFFSET_MT;
-    let mut mlx_offset = MLX_HARD_IRON_OFFSET_MT;
+    let mut applied_offsets = orientation_offsets();
     const ALPHA: f32 = 0.4;
     loop {
         Timer::after_millis(docking::constants::ORIENTATION_DELAY).await;
+
+        // An uploaded calibration profile changes the offsets asynchronously;
+        // reset the smoothing/rotation baselines when that happens.
+        let offsets = orientation_offsets();
+        if offsets != applied_offsets {
+            applied_offsets = offsets;
+            prev_angles = Vec3::ZERO;
+            prev_smoothed = Vec3::ZERO;
+        }
+        let (tle_offset, mlx_offset) = offsets;
 
         if sender.take_calibration_request() {
             defmt::info!("orientation calibration started");
             let status = match calibrate(&mut sensor, &mut mlx).await {
                 Ok((tle, mlx)) => {
-                    tle_offset = tle;
-                    mlx_offset = mlx;
+                    install_orientation_offsets(tle, mlx);
+                    applied_offsets = (tle, mlx);
                     CalibrationStatus::Success
                 }
                 Err(error) => {
@@ -212,7 +255,7 @@ async fn fetch_readings<I: I2c + 'static, M: I2c + 'static>(
                 mlx_x: mlx.x,
                 mlx_y: mlx.y,
                 mlx_z: mlx.z,
-                timestamp_micros: now.as_micros()
+                timestamp_micros: now.as_micros(),
             });
         }
         let f = ALPHA * b + prev_smoothed * (1.0 - ALPHA);
@@ -231,14 +274,24 @@ async fn fetch_readings<I: I2c + 'static, M: I2c + 'static>(
         // convert to degrees
         let euler = Vec3::new(pitch, yaw, roll) * 180.0 / f32::consts::PI;
         let d = euler - prev_angles;
-        // The report carries whole degrees. Keep the fractional part in
-        // `prev_angles` so slow motion accumulates instead of being
-        // truncated away every sample.
+        // The report carries whole degrees as relative Euler increments and
+        // the absolute orientation as a Hamilton (right-handed) quaternion.
+        // The current rotation is Ry(yaw) * Rx(pitch) (roll is 0).
+        let half_yaw = yaw * 0.5;
+        let half_pitch = pitch * 0.5;
+        let (sy, cy) = (libm::sinf(half_yaw), libm::cosf(half_yaw));
+        let (sp, cp) = (libm::sinf(half_pitch), libm::cosf(half_pitch));
+        // Keep the fractional part in `prev_angles` so slow motion
+        // accumulates instead of being truncated away every sample.
         let step = Vec3::new(d.x as i16 as f32, d.y as i16 as f32, d.z as i16 as f32);
         sender.send(Rotation {
             rx: step.x as i16,
             ry: step.y as i16,
             rz: step.z as i16,
+            qx: cy * sp,
+            qy: sy * cp,
+            qz: -sy * sp,
+            qw: cy * cp,
         });
         prev_angles += step;
         if BUTTON_DOWN.load(Relaxed) {

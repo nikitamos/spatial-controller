@@ -1,6 +1,7 @@
 pub mod daemon;
 pub mod logs;
 pub mod mock;
+pub mod profile;
 pub mod service;
 
 /// Default Unix domain socket path used by the daemon and its clients.
@@ -17,7 +18,8 @@ use std::{
 };
 
 use docking::reports::{
-    DeserializedReport, HidReportPacket, REPORT_BUFFER_SIZE, calibration, deserialize_report,
+    DeserializedReport, HidReport, HidReportPacket, REPORT_BUFFER_SIZE, calibration,
+    deserialize_report,
     fault::{Fault, State as FaultState},
     nav::{Position, RawRotationMeasurements, Rotation},
 };
@@ -173,6 +175,9 @@ pub fn timestamp_micros() -> u64 {
 #[derive(Debug)]
 enum ControllerCommand {
     CalibrateOrientationModule,
+    UploadCalibrationProfile(calibration::Profile),
+    DownloadCalibrationProfile,
+    ResetDevice,
 }
 
 #[derive(Clone, Debug)]
@@ -183,6 +188,7 @@ pub struct ControllerHandle {
     rot_mes: broadcast::Sender<RawRotationMeasurements>,
     faults: FaultRegistry,
     calibration: broadcast::Sender<calibration::CalibrationFinished>,
+    calibration_profile: broadcast::Sender<calibration::Profile>,
     commands: std::sync::mpsc::Sender<ControllerCommand>,
     connected: Arc<AtomicBool>,
 }
@@ -199,6 +205,24 @@ pub trait ControllerEventSource: Send + Sync + 'static {
     fn subscribe_calibration(&self) -> broadcast::Receiver<calibration::CalibrationFinished>;
     /// Ask the controller to start an orientation module calibration.
     fn request_calibration(&self) -> Result<(), String>;
+
+    /// Calibration profiles received from the device.
+    fn subscribe_calibration_profile(&self) -> broadcast::Receiver<calibration::Profile> {
+        let (_sender, receiver) = broadcast::channel(1);
+        receiver
+    }
+    /// Send a calibration profile to the device.
+    fn upload_calibration_profile(&self, _profile: calibration::Profile) -> Result<(), String> {
+        Err("calibration profile upload is not supported by this controller".to_owned())
+    }
+    /// Ask the device to report its current calibration profile.
+    fn request_calibration_profile(&self) -> Result<(), String> {
+        Err("calibration profile download is not supported by this controller".to_owned())
+    }
+    /// Ask the device to reset itself.
+    fn reset_device(&self) -> Result<(), String> {
+        Err("device reset is not supported by this controller".to_owned())
+    }
 }
 
 impl ControllerEventSource for ControllerHandle {
@@ -224,11 +248,29 @@ impl ControllerEventSource for ControllerHandle {
         self.calibration.subscribe()
     }
     fn request_calibration(&self) -> Result<(), String> {
+        self.queue_command(ControllerCommand::CalibrateOrientationModule)
+    }
+    fn subscribe_calibration_profile(&self) -> broadcast::Receiver<calibration::Profile> {
+        self.calibration_profile.subscribe()
+    }
+    fn upload_calibration_profile(&self, profile: calibration::Profile) -> Result<(), String> {
+        self.queue_command(ControllerCommand::UploadCalibrationProfile(profile))
+    }
+    fn request_calibration_profile(&self) -> Result<(), String> {
+        self.queue_command(ControllerCommand::DownloadCalibrationProfile)
+    }
+    fn reset_device(&self) -> Result<(), String> {
+        self.queue_command(ControllerCommand::ResetDevice)
+    }
+}
+
+impl ControllerHandle {
+    fn queue_command(&self, command: ControllerCommand) -> Result<(), String> {
         if !self.connected.load(Ordering::Acquire) {
             return Err("device is not connected".to_owned());
         }
         self.commands
-            .send(ControllerCommand::CalibrateOrientationModule)
+            .send(command)
             .map_err(|_| "controller thread is not running".to_owned())
     }
 }
@@ -240,6 +282,7 @@ pub struct Controller {
     log: broadcast::Sender<()>,
     faults: FaultRegistry,
     calibration: broadcast::Sender<calibration::CalibrationFinished>,
+    calibration_profile: broadcast::Sender<calibration::Profile>,
     commands: std::sync::mpsc::Receiver<ControllerCommand>,
     connected: Arc<AtomicBool>,
     hidapi: HidApi,
@@ -268,6 +311,7 @@ impl Controller {
             rot_mes: broadcast::Sender::new(4),
             faults: FaultRegistry::default(),
             calibration: broadcast::Sender::new(4),
+            calibration_profile: broadcast::Sender::new(4),
             commands: command_rx,
             connected: connected.clone(),
             hidapi,
@@ -280,6 +324,7 @@ impl Controller {
             log: controller.log.clone(),
             faults: controller.faults.clone(),
             calibration: controller.calibration.clone(),
+            calibration_profile: controller.calibration_profile.clone(),
             commands,
             connected,
         };
@@ -290,23 +335,56 @@ impl Controller {
         ))
     }
 
+    fn write_report<T: HidReport>(&self, report: T) {
+        let Some(device) = &self.device else {
+            tracing::warn!("output report requested but no device is connected");
+            return;
+        };
+        let packet = HidReportPacket::from(report);
+        if let Err(error) = device.write(packet.wire_bytes()) {
+            tracing::error!(
+                error = %error,
+                report = core::any::type_name::<T>(),
+                "failed to send output report"
+            );
+        }
+    }
+
     fn handle_commands(&mut self) {
         while let Ok(command) = self.commands.try_recv() {
             match command {
                 ControllerCommand::CalibrateOrientationModule => {
-                    let Some(device) = &self.device else {
-                        tracing::warn!("calibration requested but no device is connected");
-                        continue;
-                    };
-                    let packet = HidReportPacket::from(calibration::CalibrationRequest::new(
+                    self.write_report(calibration::CalibrationRequest::new(
                         calibration::Module::Rotation,
                     ));
-                    if let Err(error) = device.write(packet.wire_bytes()) {
-                        tracing::error!(error=%error, "failed to send calibration request");
-                    }
+                }
+                ControllerCommand::UploadCalibrationProfile(profile) => {
+                    self.write_report(calibration::ProfileUpload::from(profile));
+                }
+                ControllerCommand::DownloadCalibrationProfile => {
+                    self.write_report(calibration::ProfileRequest::new());
+                }
+                ControllerCommand::ResetDevice => {
+                    self.write_report(calibration::ResetRequest::new());
                 }
             }
         }
+    }
+
+    /// Upload the stored calibration profile after the device connects.
+    fn upload_stored_profile(&self) {
+        let profile = match crate::profile::load_calibration_profile() {
+            Ok(Some(profile)) => profile,
+            Ok(None) => return,
+            Err(error) => {
+                tracing::error!(error = %error, "failed to load stored calibration profile");
+                return;
+            }
+        };
+
+        let profile = crate::daemon::calibration_profile_from_proto(&profile);
+        self.write_report(calibration::ProfileUpload::from(profile));
+        tracing::info!("uploaded stored calibration profile");
     }
 
     #[tracing::instrument(name = "hid_listener", skip(self, interval))]
@@ -352,6 +430,11 @@ impl Controller {
                             tracing::info!(?finished, "calibration finished");
                             let _ = self.calibration.send(finished);
                         }
+                        DeserializedReport::ProfileReport(report) => {
+                            let profile = report.profile();
+                            tracing::info!("calibration profile received from device");
+                            let _ = self.calibration_profile.send(profile);
+                        }
                         DeserializedReport::Buttons(_buttons) => todo!(),
                     },
                     Err(Error::ReportDescriptor) => tracing::error!("invalid report descriptor"),
@@ -375,7 +458,8 @@ impl Controller {
         if self.device.is_none() {
             self.device = self.hidapi.open(0xC0DE, 0xCAFE).ok();
             if self.device.is_some() {
-                tracing::info!("device connected")
+                tracing::info!("device connected");
+                self.upload_stored_profile();
             }
         }
         let connected = self.device.is_some();

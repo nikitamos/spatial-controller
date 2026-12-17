@@ -27,6 +27,18 @@ enum class usage : std::uint16_t {
   FAULT_STATE = 0x04,
   CALIBRATION_MODULE = 0x05,
   CALIBRATION_STATUS = 0x06,
+  PROFILE_TLE_X = 0x07,
+  PROFILE_TLE_Y = 0x08,
+  PROFILE_TLE_Z = 0x09,
+  PROFILE_MLX_X = 0x0A,
+  PROFILE_MLX_Y = 0x0B,
+  PROFILE_MLX_Z = 0x0C,
+  PROFILE_REQUEST = 0x0D,
+  DEVICE_RESET = 0x0E,
+  QUATERNION_X = 0x0F,
+  QUATERNION_Y = 0x10,
+  QUATERNION_Z = 0x11,
+  QUATERNION_W = 0x12,
 };
 } // namespace spatial
 
@@ -126,6 +138,64 @@ constexpr auto calibration_finished_report = collection::application(
     report_count(1),
     input::absolute_variable());
 
+// Vendor-defined calibration profile upload (output, report ID 8).
+//
+// Six 32-bit floats in millitesla: tle_x, tle_y, tle_z, mlx_x, mlx_y, mlx_z.
+constexpr auto profile_upload_report = collection::application(
+    usage_page<spatial::page>(),
+    report_id(8),
+    logical_full_range<uint32_t>,
+    usage<1>(spatial::usage::PROFILE_TLE_X),
+    usage<1>(spatial::usage::PROFILE_TLE_Y),
+    usage<1>(spatial::usage::PROFILE_TLE_Z),
+    usage<1>(spatial::usage::PROFILE_MLX_X),
+    usage<1>(spatial::usage::PROFILE_MLX_Y),
+    usage<1>(spatial::usage::PROFILE_MLX_Z),
+    report_size(32),
+    report_count(6),
+    output::absolute_variable());
+
+// Vendor-defined calibration profile request (output, report ID 9).
+//
+// Payload: one reserved byte.
+constexpr auto profile_request_report = collection::application(
+    usage_page<spatial::page>(),
+    report_id(9),
+    logical_limits(0, 255),
+    usage<1>(spatial::usage::PROFILE_REQUEST),
+    report_size(8),
+    report_count(1),
+    output::absolute_variable());
+
+// Vendor-defined calibration profile report (input, report ID 10).
+//
+// Same six 32-bit float fields as the upload report.
+constexpr auto profile_report = collection::application(
+    usage_page<spatial::page>(),
+    report_id(10),
+    logical_full_range<uint32_t>,
+    usage<1>(spatial::usage::PROFILE_TLE_X),
+    usage<1>(spatial::usage::PROFILE_TLE_Y),
+    usage<1>(spatial::usage::PROFILE_TLE_Z),
+    usage<1>(spatial::usage::PROFILE_MLX_X),
+    usage<1>(spatial::usage::PROFILE_MLX_Y),
+    usage<1>(spatial::usage::PROFILE_MLX_Z),
+    report_size(32),
+    report_count(6),
+    input::absolute_variable());
+
+// Vendor-defined device reset request (output, report ID 11).
+//
+// Payload: one reserved byte.
+constexpr auto device_reset_report = collection::application(
+    usage_page<spatial::page>(),
+    report_id(11),
+    logical_limits(0, 255),
+    usage<1>(spatial::usage::DEVICE_RESET),
+    report_size(8),
+    report_count(1),
+    output::absolute_variable());
+
 constexpr auto controller_report_desc = descriptor(
     usage_page<generic_desktop>(),
     usage(generic_desktop::MULTI_AXIS_CONTROLLER),
@@ -151,6 +221,16 @@ constexpr auto controller_report_desc = descriptor(
       usage(generic_desktop::RZ),
       report_size(16),
       report_count(3),
+      input::absolute_variable(),
+      // Absolute orientation quaternion, components in x, y, z, w order.
+      usage_page<spatial::page>(),
+      logical_full_range<uint32_t>,
+      usage<1>(spatial::usage::QUATERNION_X),
+      usage<1>(spatial::usage::QUATERNION_Y),
+      usage<1>(spatial::usage::QUATERNION_Z),
+      usage<1>(spatial::usage::QUATERNION_W),
+      report_size(32),
+      report_count(4),
       input::absolute_variable()
     ),
     collection::physical(
@@ -184,7 +264,11 @@ constexpr auto controller_report_desc = descriptor(
     ),
     fault_report,
     calibration_request_report,
-    calibration_finished_report
+    calibration_finished_report,
+    profile_upload_report,
+    profile_request_report,
+    profile_report,
+    device_reset_report
     // collection::application(
     //     usage(generic_desktop::POINTER),
     //     collection::physical(

@@ -5,6 +5,7 @@
 //! events it is interested in.
 
 use std::{
+    path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -29,8 +30,9 @@ use tonic::{Request, Response, Status, transport::Server};
 use crate::{
     ControllerEventSource, ControllerHandle, FaultEvent, daemon,
     grpc::contracts::{
-        CalibrationResult, CalibrationStatus, Fault, FaultFilter, FaultKind, FaultSnapshot,
-        LogEntry, LogFilter, LogSeverity, ModuleId, RawPosition, RawRotation, RotationMeasurement,
+        CalibrationProfile, CalibrationResult, CalibrationStatus, Fault, FaultFilter, FaultKind,
+        FaultSnapshot, LogEntry, LogFilter, LogSeverity, ModuleId, RawPosition, RawRotation,
+        RotationMeasurement,
         spatial_controller_daemon_server::{
             SpatialControllerDaemon, SpatialControllerDaemonServer,
         },
@@ -42,6 +44,9 @@ const LOG_ORIGIN: &str = "host-daemon";
 /// How long the daemon waits for the device to finish a calibration.
 const CALIBRATION_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// How long the daemon waits for the device to report its calibration profile.
+const CALIBRATION_PROFILE_TIMEOUT: Duration = Duration::from_secs(5);
+
 type ResponseStream<T> =
     Box<dyn Stream<Item = Result<T, tonic::Status>> + Unpin + Send + Sync + 'static>;
 
@@ -50,6 +55,8 @@ type ResponseStream<T> =
 pub struct DaemonState {
     last_log: Arc<Mutex<LogEntry>>,
     calibration_busy: Arc<AtomicBool>,
+    /// Overrides `~/.config/spatial-controller/calibration.pb` (used by tests).
+    profile_path: Option<Arc<PathBuf>>,
 }
 
 impl Default for DaemonState {
@@ -64,6 +71,7 @@ impl Default for DaemonState {
         Self {
             last_log: Arc::new(Mutex::new(last_log)),
             calibration_busy: Arc::new(AtomicBool::new(false)),
+            profile_path: None,
         }
     }
 }
@@ -84,12 +92,30 @@ impl DaemonState {
         Self::default()
     }
 
+    /// Create state that stores the calibration profile at `path` instead of
+    /// the default `~/.config/spatial-controller/calibration.pb`.
+    pub fn with_profile_path(path: impl Into<PathBuf>) -> Self {
+        Self {
+            profile_path: Some(Arc::new(path.into())),
+            ..Self::default()
+        }
+    }
+
     /// Return the most recent log entry.
     pub fn last_log(&self) -> LogEntry {
         self.last_log
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
+    }
+
+    /// Store or replace the persisted calibration profile.
+    fn store_calibration_profile(&self, profile: &CalibrationProfile) -> Result<(), String> {
+        let path = match &self.profile_path {
+            Some(path) => path.as_ref().clone(),
+            None => crate::profile::default_profile_path()?,
+        };
+        crate::profile::store_profile_at(&path, profile)
     }
 
     /// Claim the single calibration slot, or return `None` if one is running.
@@ -179,6 +205,66 @@ impl<C: ControllerEventSource + Clone> SpatialService<C> {
 
     pub fn state(&self) -> &DaemonState {
         &self.state
+    }
+
+    /// Read the device's current calibration profile over the HID channel.
+    async fn download_calibration_profile_from_device(&self) -> Result<CalibrationProfile, Status> {
+        // Subscribe before asking the device so a fast response cannot race
+        // past the receiver.
+        let mut reports = self.controller.subscribe_calibration_profile();
+        self.controller
+            .request_calibration_profile()
+            .map_err(|error| {
+                Status::unavailable(format!("cannot request calibration profile: {error}"))
+            })?;
+
+        let result = tokio::time::timeout(CALIBRATION_PROFILE_TIMEOUT, async {
+            loop {
+                match reports.recv().await {
+                    Ok(profile) => {
+                        return Ok::<CalibrationProfile, Status>(
+                            daemon::calibration_profile_to_proto(&profile),
+                        );
+                    }
+                    Err(broadcast::error::RecvError::Lagged(count)) => {
+                        tracing::warn!(count, "calibration profile reports were lost");
+                    }
+                    Err(broadcast::error::RecvError::Closed) => {
+                        return Err(Status::unavailable(
+                            "the controller stopped while reading the calibration profile",
+                        ));
+                    }
+                }
+            }
+        })
+        .await;
+
+        match result {
+            Ok(Ok(profile)) => Ok(profile),
+            Ok(Err(status)) => Err(status),
+            Err(_) => Err(Status::deadline_exceeded(
+                "the device did not return the calibration profile in time",
+            )),
+        }
+    }
+
+    /// Download the calibration profile after a calibration finishes and
+    /// persist it on the host.
+    async fn download_and_store_calibration_profile(&self) {
+        match self.download_calibration_profile_from_device().await {
+            Ok(profile) => {
+                if let Err(error) = self.state.store_calibration_profile(&profile) {
+                    tracing::error!(error = %error, "failed to store calibration profile");
+                }
+            }
+            Err(status) => {
+                tracing::warn!(
+                    code = ?status.code(),
+                    detail = %status.message(),
+                    "failed to download calibration profile after calibration"
+                );
+            }
+        }
     }
 }
 
@@ -295,9 +381,10 @@ impl<C: ControllerEventSource + Clone> SpatialControllerDaemon for SpatialServic
         &self,
         _request: Request<()>,
     ) -> Result<Response<CalibrationResult>, Status> {
-        let guard = self.state.begin_calibration().ok_or_else(|| {
-            Status::already_exists("an orientation module calibration is already in progress")
-        })?;
+        let guard = self
+            .state
+            .begin_calibration()
+            .ok_or_else(|| Status::already_exists("a calibration is already in progress"))?;
 
         // Subscribe before asking the device, so a fast completion cannot race
         // past the receiver.
@@ -345,6 +432,16 @@ impl<C: ControllerEventSource + Clone> SpatialControllerDaemon for SpatialServic
         })
         .await;
 
+        // Every finished calibration refreshes the host's stored profile.
+        if result
+            .as_ref()
+            .ok()
+            .and_then(|inner| inner.as_ref().ok())
+            .is_some()
+        {
+            self.download_and_store_calibration_profile().await;
+        }
+
         drop(guard);
 
         match result {
@@ -354,6 +451,55 @@ impl<C: ControllerEventSource + Clone> SpatialControllerDaemon for SpatialServic
                 "the device did not finish calibration in time",
             )),
         }
+    }
+
+    async fn calibrate_shift_module(
+        &self,
+        _request: Request<()>,
+    ) -> Result<Response<CalibrationResult>, Status> {
+        // TODO(shift-calibration): no-op stub. Implement the shift/position
+        // module calibration modeled on `calibrate_orientation_module` and
+        // `device/spatial/src/orientation/mod.rs`; see
+        // `SHIFT-CALIBRATION-PROMPT.md` for the full checklist.
+        Err(Status::unimplemented(
+            "shift module calibration is not implemented yet",
+        ))
+    }
+
+    async fn upload_calibration_profile(
+        &self,
+        request: Request<CalibrationProfile>,
+    ) -> Result<Response<()>, Status> {
+        let profile = request.into_inner();
+        self.state
+            .store_calibration_profile(&profile)
+            .map_err(|error| {
+                Status::internal(format!("failed to store calibration profile: {error}"))
+            })?;
+
+        let device_profile = daemon::calibration_profile_from_proto(&profile);
+        self.controller
+            .upload_calibration_profile(device_profile)
+            .map_err(|error| {
+                Status::unavailable(format!("cannot upload calibration profile: {error}"))
+            })?;
+
+        Ok(Response::new(()))
+    }
+
+    async fn download_calibration_profile(
+        &self,
+        _request: Request<()>,
+    ) -> Result<Response<CalibrationProfile>, Status> {
+        let profile = self.download_calibration_profile_from_device().await?;
+        Ok(Response::new(profile))
+    }
+
+    async fn reset_device(&self, _request: Request<()>) -> Result<Response<()>, Status> {
+        self.controller
+            .reset_device()
+            .map_err(|error| Status::unavailable(format!("cannot reset device: {error}")))?;
+        Ok(Response::new(()))
     }
 }
 

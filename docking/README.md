@@ -16,15 +16,28 @@ fault and calibration reports.
 | ID | Direction | Type | Rust type | Payload |
 | --- | --- | --- | --- | --- |
 | 1 | device → host | input | `nav::Position` | `x`, `y`, `z`: `i16`, raw position counts |
-| 2 | device → host | input | `nav::Rotation` | `rx`, `ry`, `rz`: `i16`, rotation increment since the previous report, degrees |
+| 2 | device → host | input | `nav::Rotation` | `rx`, `ry`, `rz`: `i16`, Euler increment since the previous report, degrees; `qx`, `qy`, `qz`, `qw`: `f32`, absolute unit orientation quaternion (Hamilton, right-handed) |
 | 3 | device → host | input | `nav::Buttons` | `u32` bit field, one bit per button |
 | 4 | device → host | input | `nav::RawRotationMeasurements` | `tle_x/y/z`, `mlx_x/y/z`: `f32`, magnetic flux in mT; `timestamp_micros`: `u64`, microseconds since boot |
 | 5 | device → host | input | `fault::Fault` | fault record, see below |
 | 6 | host → device | output | `calibration::CalibrationRequest` | `module`: `u8`, starts calibration |
 | 7 | device → host | input | `calibration::CalibrationFinished` | `module`, `status`: `u8`, calibration outcome |
+| 8 | host → device | output | `calibration::ProfileUpload` | `tle_x/y/z`, `mlx_x/y/z`: `f32`, calibration offsets in mT |
+| 9 | host → device | output | `calibration::ProfileRequest` | `reserved`: `u8`, requests the current calibration profile |
+| 10 | device → host | input | `calibration::ProfileReport` | `tle_x/y/z`, `mlx_x/y/z`: `f32`, current calibration offsets in mT |
+| 11 | host → device | output | `calibration::ResetRequest` | `reserved`: `u8`, resets the device |
 
 All reports fit in the 48-byte report buffers (`INPUT_BUFFER_SIZE` /
 `OUTPUT_BUFFER_SIZE`).
+
+## Rotation report (report ID 2)
+
+The payload starts with the existing three little-endian `i16` Euler
+increments (`rx`, `ry`, `rz`), followed by four little-endian `f32` quaternion
+components `qx`, `qy`, `qz`, `qw` on vendor usage page `0xFF00` (usages
+`0x0F`–`0x12`). The quaternion is a unit Hamilton quaternion describing the
+absolute orientation reported by the device; `raw_x/y/z` remain the integer
+Euler increments exposed over gRPC.
 
 ## Fault report (report ID 5)
 
@@ -101,5 +114,33 @@ finishes, it sends report ID `7` on the input endpoint:
 
 The daemon waits for the matching `Finished` report before completing the
 `CalibrateOrientationModule` gRPC call and rejects concurrent calls with
-`ALREADY_EXISTS`. The calibration procedure itself lives in
+`ALREADY_EXISTS`. The shift/position module is not implemented yet: the OUT
+handler currently logs that `module = 1` is unsupported, and the gRPC
+`CalibrateShiftModule` call is an `UNIMPLEMENTED` stub. See
+[`../SHIFT-CALIBRATION-PROMPT.md`](../SHIFT-CALIBRATION-PROMPT.md) for the
+implementation checklist. The orientation calibration procedure itself lives in
 `device/spatial/src/orientation/mod.rs` (`calibrate`).
+
+## Calibration profile and reset reports (report IDs 8–11)
+
+Vendor usage page `0xFF00`, usages `0x07`–`0x0E`:
+
+| Usage | Field |
+| --- | --- |
+| `0x07`–`0x0C` | `PROFILE_TLE_X/Y/Z`, `PROFILE_MLX_X/Y/Z` |
+| `0x0D` | `PROFILE_REQUEST` |
+| `0x0E` | `DEVICE_RESET` |
+
+- Report `8` (`ProfileUpload`, output) carries six little-endian `f32` offsets
+  in millitesla (`tle_x`, `tle_y`, `tle_z`, `mlx_x`, `mlx_y`, `mlx_z`). The
+  device installs them as the active orientation offsets.
+- Report `9` (`ProfileRequest`, output) has a one-byte reserved payload and
+  asks the device to send report `10` (`ProfileReport`, input), which carries
+  the same six `f32` fields with the currently active offsets.
+- Report `11` (`ResetRequest`, output) has a one-byte reserved payload and
+  resets the device (the firmware calls `SCB::sys_reset`).
+
+The daemon persists the profile as a serialized protobuf at
+`~/.config/spatial-controller/calibration.pb`. It uploads the stored profile
+automatically when the device connects, and it downloads and stores the
+device's profile after every calibration run.

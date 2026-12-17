@@ -38,6 +38,11 @@ public:
 
     [[nodiscard]] std::unique_ptr<QGrpcCallReply> lastLog();
     [[nodiscard]] std::unique_ptr<QGrpcCallReply> calibrateOrientationModule();
+    [[nodiscard]] std::unique_ptr<QGrpcCallReply> calibrateShiftModule();
+    [[nodiscard]] std::unique_ptr<QGrpcCallReply> uploadCalibrationProfile(
+        const some::spatial::daemon::CalibrationProfile &profile);
+    [[nodiscard]] std::unique_ptr<QGrpcCallReply> downloadCalibrationProfile();
+    [[nodiscard]] std::unique_ptr<QGrpcCallReply> resetDevice();
     [[nodiscard]] std::unique_ptr<QGrpcServerStream> watchLogs(
         LogSeverity minSeverity = LogSeverity::LOG_SEVERITY_TRACE);
     [[nodiscard]] std::unique_ptr<QGrpcServerStream> rawRotations();

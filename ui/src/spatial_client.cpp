@@ -54,6 +54,27 @@ std::unique_ptr<QGrpcCallReply> SpatialClient::calibrateOrientationModule()
     return m_client.CalibrateOrientationModule(google::protobuf::Empty{});
 }
 
+std::unique_ptr<QGrpcCallReply> SpatialClient::calibrateShiftModule()
+{
+    return m_client.CalibrateShiftModule(google::protobuf::Empty{});
+}
+
+std::unique_ptr<QGrpcCallReply> SpatialClient::uploadCalibrationProfile(
+    const some::spatial::daemon::CalibrationProfile &profile)
+{
+    return m_client.UploadCalibrationProfile(profile);
+}
+
+std::unique_ptr<QGrpcCallReply> SpatialClient::downloadCalibrationProfile()
+{
+    return m_client.DownloadCalibrationProfile(google::protobuf::Empty{});
+}
+
+std::unique_ptr<QGrpcCallReply> SpatialClient::resetDevice()
+{
+    return m_client.ResetDevice(google::protobuf::Empty{});
+}
+
 std::unique_ptr<QGrpcServerStream> SpatialClient::watchLogs(LogSeverity minSeverity)
 {
     LogFilter filter;

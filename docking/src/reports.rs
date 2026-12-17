@@ -44,6 +44,12 @@ pub mod nav {
         pub rx: i16,
         pub ry: i16,
         pub rz: i16,
+        /// Absolute orientation quaternion (Hamilton, right-handed, unit
+        /// length), components in `x, y, z, w` order.
+        pub qx: f32,
+        pub qy: f32,
+        pub qz: f32,
+        pub qw: f32,
     }
 
     impl HidReport for Rotation {
@@ -255,6 +261,14 @@ pub mod calibration {
     pub const REQUEST_REPORT_ID: u8 = 6;
     /// Report ID of the IN calibration completion report.
     pub const FINISHED_REPORT_ID: u8 = 7;
+    /// Report ID of the OUT calibration profile upload.
+    pub const PROFILE_UPLOAD_REPORT_ID: u8 = 8;
+    /// Report ID of the OUT calibration profile request.
+    pub const PROFILE_REQUEST_REPORT_ID: u8 = 9;
+    /// Report ID of the IN calibration profile report.
+    pub const PROFILE_REPORT_ID: u8 = 10;
+    /// Report ID of the OUT device reset request.
+    pub const RESET_REPORT_ID: u8 = 11;
 
     wire_enum! {
         /// Module whose calibration is being requested or reported.
@@ -336,6 +350,165 @@ pub mod calibration {
             Status::try_from(self.status)
         }
     }
+
+    /// Calibration offsets shared by the calibration profile reports.
+    ///
+    /// Wire format: six little-endian `f32` values in millitesla:
+    /// `tle_x`, `tle_y`, `tle_z`, `mlx_x`, `mlx_y`, `mlx_z`.
+    #[repr(C, packed)]
+    #[derive(
+        IntoBytes, FromBytes, Immutable, Unaligned, KnownLayout, Clone, Copy, Debug, PartialEq,
+    )]
+    pub struct Profile {
+        pub tle_x: f32,
+        pub tle_y: f32,
+        pub tle_z: f32,
+        pub mlx_x: f32,
+        pub mlx_y: f32,
+        pub mlx_z: f32,
+    }
+
+    /// OUT report that uploads a calibration profile to the device.
+    #[repr(C, packed)]
+    #[derive(
+        IntoBytes, FromBytes, Immutable, Unaligned, KnownLayout, Clone, Copy, Debug, PartialEq,
+    )]
+    pub struct ProfileUpload {
+        pub tle_x: f32,
+        pub tle_y: f32,
+        pub tle_z: f32,
+        pub mlx_x: f32,
+        pub mlx_y: f32,
+        pub mlx_z: f32,
+    }
+
+    impl HidReport for ProfileUpload {
+        const REPORT_ID: u8 = PROFILE_UPLOAD_REPORT_ID;
+    }
+
+    impl From<Profile> for ProfileUpload {
+        fn from(profile: Profile) -> Self {
+            Self {
+                tle_x: profile.tle_x,
+                tle_y: profile.tle_y,
+                tle_z: profile.tle_z,
+                mlx_x: profile.mlx_x,
+                mlx_y: profile.mlx_y,
+                mlx_z: profile.mlx_z,
+            }
+        }
+    }
+
+    impl ProfileUpload {
+        pub const fn profile(&self) -> Profile {
+            Profile {
+                tle_x: self.tle_x,
+                tle_y: self.tle_y,
+                tle_z: self.tle_z,
+                mlx_x: self.mlx_x,
+                mlx_y: self.mlx_y,
+                mlx_z: self.mlx_z,
+            }
+        }
+    }
+
+    /// OUT report that asks the device to send its current calibration profile.
+    ///
+    /// The payload is a single reserved byte for the HID descriptor.
+    #[repr(C, packed)]
+    #[derive(
+        IntoBytes, FromBytes, Immutable, Unaligned, KnownLayout, Clone, Copy, Debug, PartialEq, Eq,
+    )]
+    pub struct ProfileRequest {
+        pub reserved: u8,
+    }
+
+    impl HidReport for ProfileRequest {
+        const REPORT_ID: u8 = PROFILE_REQUEST_REPORT_ID;
+    }
+
+    impl ProfileRequest {
+        pub const fn new() -> Self {
+            Self { reserved: 0 }
+        }
+    }
+
+    impl Default for ProfileRequest {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    /// IN report that returns the device's current calibration profile.
+    #[repr(C, packed)]
+    #[derive(
+        IntoBytes, FromBytes, Immutable, Unaligned, KnownLayout, Clone, Copy, Debug, PartialEq,
+    )]
+    pub struct ProfileReport {
+        pub tle_x: f32,
+        pub tle_y: f32,
+        pub tle_z: f32,
+        pub mlx_x: f32,
+        pub mlx_y: f32,
+        pub mlx_z: f32,
+    }
+
+    impl HidReport for ProfileReport {
+        const REPORT_ID: u8 = PROFILE_REPORT_ID;
+    }
+
+    impl From<Profile> for ProfileReport {
+        fn from(profile: Profile) -> Self {
+            Self {
+                tle_x: profile.tle_x,
+                tle_y: profile.tle_y,
+                tle_z: profile.tle_z,
+                mlx_x: profile.mlx_x,
+                mlx_y: profile.mlx_y,
+                mlx_z: profile.mlx_z,
+            }
+        }
+    }
+
+    impl ProfileReport {
+        pub const fn profile(&self) -> Profile {
+            Profile {
+                tle_x: self.tle_x,
+                tle_y: self.tle_y,
+                tle_z: self.tle_z,
+                mlx_x: self.mlx_x,
+                mlx_y: self.mlx_y,
+                mlx_z: self.mlx_z,
+            }
+        }
+    }
+
+    /// OUT report that asks the device to reset itself.
+    ///
+    /// The payload is a single reserved byte for the HID descriptor.
+    #[repr(C, packed)]
+    #[derive(
+        IntoBytes, FromBytes, Immutable, Unaligned, KnownLayout, Clone, Copy, Debug, PartialEq, Eq,
+    )]
+    pub struct ResetRequest {
+        pub reserved: u8,
+    }
+
+    impl HidReport for ResetRequest {
+        const REPORT_ID: u8 = RESET_REPORT_ID;
+    }
+
+    impl ResetRequest {
+        pub const fn new() -> Self {
+            Self { reserved: 0 }
+        }
+    }
+
+    impl Default for ResetRequest {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
 }
 
 #[gen_hid_descriptor(
@@ -408,7 +581,7 @@ mod de {
         };
     }
 
-    use crate::reports::calibration::CalibrationFinished;
+    use crate::reports::calibration::{CalibrationFinished, ProfileReport};
     use crate::reports::fault::Fault;
     use crate::reports::nav::*;
     gen_report_deserializer!(
@@ -417,7 +590,8 @@ mod de {
         Buttons,
         RawRotationMeasurements,
         Fault,
-        CalibrationFinished
+        CalibrationFinished,
+        ProfileReport
     );
 }
 

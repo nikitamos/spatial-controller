@@ -165,8 +165,13 @@ class FieldReader:
                 self._stream = None
 
 
+def angle_diff_deg(a: float, b: float) -> float:
+    """Shortest signed difference a - b, degrees, in [-180, 180)."""
+    return (a - b + 180.0) % 360.0 - 180.0
+
+
 class NearestPose:
-    """Precomputed pose means; NN lookup by whitened distance."""
+    """Pose means; supports top-K lookup by whitened field distance."""
 
     def __init__(self, poses, sensors, sigma):
         self.poses = poses
@@ -174,26 +179,77 @@ class NearestPose:
         self.sigma = sigma
         self.means = [_pose_means(p) for p in poses]
 
-    def query(self, field):
-        best_d = float("inf")
-        best_i = -1
-        second_d = float("inf")
-        means = self.means
-        sensors = self.sensors
-        sigma = self.sigma
-        for i, m in enumerate(means):
-            d = _weighted_distance(field, m, sensors, sigma)
-            if d < best_d:
-                second_d = best_d
-                best_d = d
-                best_i = i
-            elif d < second_d:
-                second_d = d
-        if best_i < 0:
-            return None, float("inf"), float("inf")
-        ratio = second_d / best_d if best_d > 0 else float("inf")
-        return self.poses[best_i], best_d, ratio
+    def top_k(self, field, k: int):
+        scored = [
+            (_weighted_distance(field, m, self.sensors, self.sigma), i)
+            for i, m in enumerate(self.means)
+        ]
+        scored.sort()
+        top = scored[:k]
+        if not top:
+            return []
+        d0 = top[0][0]
+        d1 = top[1][0] if len(top) > 1 else float("inf")
+        ratio = d1 / d0 if d0 > 0 else float("inf")
+        return [(self.poses[i], d, ratio) for d, i in top]
 
+
+class Tracker:
+    """Hysteresis-aware pose tracker with optional EMA smoothing.
+
+    Among top-K candidates by field, pick the one minimising
+        score = field_dist + w * (|dyaw|/20 + |dpitch|/3)
+    where dyaw/dpitch are angular distances from the previous output.
+
+    w = 10 (sigma per bin) is calibrated so that small field noise cannot
+    flip between poses far apart in angle, while real motion (which moves
+    the field by tens-to-hundreds of sigma) still tracks.
+    """
+
+    def __init__(
+        self,
+        nn: NearestPose,
+        hysteresis_weight: float = 10.0,
+        top_k: int = 6,
+        smooth: float = 0.6,  # 1.0 = no EMA smoothing, 0.5 = mild
+    ):
+        self.nn = nn
+        self.k = top_k
+        self.w = hysteresis_weight
+        self.smooth = smooth
+        self.prev_yaw: float | None = None
+        self.prev_pitch: float | None = None
+
+    def update(self, field):
+        candidates = self.nn.top_k(field, self.k)
+        if not candidates:
+            return None
+
+        if self.prev_yaw is None:
+            pose, dist, ratio = candidates[0]
+        else:
+            best = None
+            for pose, d, r in candidates:
+                dyaw = abs(angle_diff_deg(pose["yaw_deg"], self.prev_yaw))
+                dpitch = abs(angle_diff_deg(pose["pitch_deg"], self.prev_pitch))
+                score = d + self.w * (dyaw / 20.0 + dpitch / 3.0)
+                if best is None or score < best[0]:
+                    best = (score, pose, d, r)
+            _, pose, dist, ratio = best
+
+        yaw = pose["yaw_deg"]
+        pitch = pose["pitch_deg"]
+
+        # Optional EMA smoothing (skip on first sample)
+        if self.prev_yaw is not None and self.smooth < 1.0:
+            yaw = self.prev_yaw + self.smooth * angle_diff_deg(yaw, self.prev_yaw)
+            pitch = self.prev_pitch + self.smooth * angle_diff_deg(
+                pitch, self.prev_pitch
+            )
+
+        self.prev_yaw = yaw
+        self.prev_pitch = pitch
+        return yaw, pitch, dist, ratio
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -215,6 +271,7 @@ def main(argv: list[str] | None = None) -> int:
     sensors = _resolve_sensors(args.sensors, poses)
     sigma = _sensor_noise(poses, sensors)
     nn = NearestPose(poses, sensors, sigma)
+    tracker = Tracker(nn, hysteresis_weight=10.0, top_k=6, smooth=1.0)
     print(f"loaded {len(poses)} poses, sensors: {', '.join(sensors)}")
     print(f"socket: {socket_path}")
 
@@ -274,10 +331,9 @@ def main(argv: list[str] | None = None) -> int:
             lines: list[str] = []
 
             if field is not None:
-                pose, dist, ratio = nn.query(field)
-                if pose is not None:
-                    yaw = pose["yaw_deg"]
-                    pitch = pose["pitch_deg"]
+                result = tracker.update(field)
+                if result is not None:
+                    yaw, pitch, dist, ratio = result
                     R = rotation_matrix(yaw, pitch, 0.0)
                     poly.set_verts(cube_verts(R))
                     lines.append(f"yaw   {yaw:7.2f} deg")
@@ -287,6 +343,19 @@ def main(argv: list[str] | None = None) -> int:
                     lines.append(f"ratio {ratio:7.2f}")
                 else:
                     lines.append("no pose matched")
+                # pose, dist, ratio = nn.query(field)
+                # if pose is not None:
+                #     yaw = pose["yaw_deg"]
+                #     pitch = pose["pitch_deg"]
+                #     R = rotation_matrix(yaw, pitch, 0.0)
+                #     poly.set_verts(cube_verts(R))
+                #     lines.append(f"yaw   {yaw:7.2f} deg")
+                #     lines.append(f"pitch {pitch:7.2f} deg")
+                #     lines.append("roll   0.00 (2DoF)")
+                #     lines.append(f"dist  {dist:7.2f} sigma")
+                #     lines.append(f"ratio {ratio:7.2f}")
+                # else:
+                #     lines.append("no pose matched")
             else:
                 lines.append("waiting for field...")
 

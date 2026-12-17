@@ -301,6 +301,7 @@ def main(argv: list[str] | None = None) -> int:
 
     data = load_map(Path(args.file))
     poses = data["poses"]
+    poses = [p for p in poses if p.get("source") != "anchor"]
     sensors = _resolve_sensors(args.sensors, poses)
     sigma = _sensor_noise(poses, sensors)
     nn = NearestPose(poses, sensors, sigma)
@@ -375,8 +376,8 @@ def main(argv: list[str] | None = None) -> int:
                     yaw, pitch, dist, ratio = result
                     R = rotation_matrix(yaw, pitch, 0.0)
                     poly.set_verts(cube_verts(R))
-                    lines.append(f"yaw   {yaw:7.2f} deg")
-                    lines.append(f"pitch {pitch:7.2f} deg")
+                    lines.append(f"yaw   {(yaw % 360):7.2f} deg")
+                    lines.append(f"pitch {(pitch % 360):7.2f} deg")
                     lines.append("roll   0.00 (2DoF)")
                     lines.append(f"dist  {dist:7.2f} sigma")
                     lines.append(f"ratio {ratio:7.2f}")

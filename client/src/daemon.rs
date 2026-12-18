@@ -3,7 +3,7 @@
 use std::{path::Path, process::exit, time::Duration};
 
 use docking::{
-    constants::ORIENTATION_DELAY,
+    constants::{ORIENTATION_DELAY, USB_POLL_MS},
     reports::{
         calibration,
         fault::{Module as FaultModule, RotationSensor},
@@ -26,7 +26,7 @@ pub async fn serve(path: impl AsRef<Path>) -> std::io::Result<()> {
     let path = path.as_ref();
     let state = DaemonState::new();
 
-    let poll_interval = ORIENTATION_DELAY;
+    let poll_interval = USB_POLL_MS as u64;
 
     let (ctrl, _join) = match Controller::serve(Duration::from_millis(poll_interval * 7 / 8)) {
         Ok(x) => {

@@ -10,9 +10,7 @@ pub mod hall;
 pub mod position;
 
 use docking::reports::{
-    calibration::{
-        CalibrationFinished, Module as CalibrationModule, Status as CalibrationStatus,
-    },
+    calibration::{CalibrationFinished, Module as CalibrationModule, Status as CalibrationStatus},
     fault::{Fault, Kind as FaultKind, Module as FaultModule},
     health::{Health as HealthReport, SystemState as HealthSystemState},
     nav::Position as PositionReport,
@@ -22,7 +20,7 @@ use embassy_stm32::{
     adc::{Adc, AnyAdcChannel},
     peripherals::ADC1,
 };
-use embassy_time::{Duration, Instant, Ticker};
+use embassy_time::{Duration, Instant, Ticker, Timer};
 use glam::Vec3;
 
 use self::{
@@ -68,9 +66,7 @@ impl ShiftFaultLatch {
 
         let report = match (fault, self.current) {
             (Some(kind), _) => Fault::raised(FaultModule::Position, self.sensor, kind),
-            (None, Some(previous)) => {
-                Fault::cleared(FaultModule::Position, self.sensor, previous)
-            }
+            (None, Some(previous)) => Fault::cleared(FaultModule::Position, self.sensor, previous),
             (None, None) => return,
         };
 
@@ -119,7 +115,11 @@ async fn calibrate(hall: &mut HallArray) -> Option<[f32; SENSORS]> {
     for i in 0..SENSORS {
         let value = sum[i] / samples;
         if !value.is_finite() || !(100.0..=4000.0).contains(&value) {
-            defmt::warn!("shift calibration aborted: invalid offset {} for sensor {}", value, i + 1);
+            defmt::warn!(
+                "shift calibration aborted: invalid offset {} for sensor {}",
+                value,
+                i + 1
+            );
             return None;
         }
         offsets[i] = value;
@@ -208,7 +208,9 @@ impl Module for ShiftModule {
         let mut applied_offsets_generation = offsets_generation();
 
         loop {
-            ticker.next().await;
+            let start= Instant::now();
+            Timer::after_millis(50).await;
+            defmt::debug!("loop enter");
 
             // A profile upload or a finished calibration may replace the
             // sensor offsets asynchronously. Restart the runtime baseline so
@@ -245,6 +247,7 @@ impl Module for ShiftModule {
                 let kind = sensor_fault_kind(i, health.sensors[i], &frame);
                 latch.update(sink, kind);
             }
+            embassy_futures::yield_now().await;
 
             if health.changed {
                 match health.system {
@@ -337,6 +340,8 @@ impl Module for ShiftModule {
                     health.saturated_mask
                 );
             }
+            let loop_dur = Instant::now() - start;
+            defmt::debug!("iteration took {}us", loop_dur.as_micros());
 
             // `Ticker::next` does not yield once a period has been missed, so
             // a slow frame would otherwise monopolize the main task and starve

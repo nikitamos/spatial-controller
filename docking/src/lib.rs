@@ -5,7 +5,8 @@ mod descriptor;
 pub use descriptor::DESCRIPTOR;
 
 pub mod constants {
-    pub const USB_POLL_MS: u8 = 1;
-    pub const ORIENTATION_DELAY: u64 = 3;
-    pub const CALIBRATION_DELAY: u64 = 5;
+    pub const USB_POLL_MS: u8 = 3;
+    pub const ORIENTATION_DELAY: u64 = 6;
+    pub const POSITION_DELAY: u64 = ORIENTATION_DELAY;
+    pub const CALIBRATION_DELAY: u64 = 6;
 }

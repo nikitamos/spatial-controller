@@ -79,8 +79,11 @@ through the `WatchLogs` and `LastLog` gRPC calls. See
 > This section was entirely written by AI
 
 The add-on in `blender/addon/spatial_controller` consumes the daemon's
-`RawRotations` gRPC stream. It rotates the selected objects with the device and
-stops on `Esc`; it no longer opens the USB HID device directly.
+`RawRotations` and `RawPositions` gRPC streams. It rotates and shifts (moves)
+the selected objects with the device and stops on `Esc`; it no longer opens the
+USB HID device directly. Translation uses the shift module's absolute position
+with the same scaling as `position-script.py` (full scale 10 mm × sensitivity
+30, Z inverted for Blender's Z-up axes).
 
 1. Install the Python client and its gRPC dependencies (from the repository
    root):
@@ -97,8 +100,13 @@ stops on `Esc`; it no longer opens the USB HID device directly.
    (`make mock-daemon`).
 4. In Blender, enable **Spatial Controller** in
    `Edit > Preferences > Add-ons`, select one or more objects, then use
-   `3D View > Sidebar > Spatial > Start Rotation` or
-   `Object > Spatial Controller Rotate`.
+   `3D View > Sidebar > Spatial > Start Rotation` / `Start Shift` or the
+   matching `Object > Spatial Controller Rotate` / `Spatial Controller Shift`
+   menu entries. Rotation and shift can run at the same time for 6-DoF motion.
+
+The shift full scale, sensitivity, and Z inversion can be adjusted in the
+add-on preferences or directly in the Spatial sidebar panel. The default values
+match `position-script.py`.
 
 The daemon socket is the abstract name used by the other clients. It defaults
 to `spatial-daemon` and can be changed in the add-on preferences or with

@@ -517,8 +517,8 @@ impl Controller {
 
     #[tracing::instrument(name = "hid_listener", skip(self, interval))]
     fn serve_impl(mut self, interval: Duration) {
-        const MIN_RETRY: Duration = Duration::from_millis(50);
-        const MAX_RETRY: Duration = Duration::from_millis(500);
+        let MIN_RETRY: Duration = interval;
+        let MAX_RETRY: Duration = interval;
         let base_retry = interval.clamp(MIN_RETRY, MAX_RETRY);
         let mut retry = base_retry;
         loop {

@@ -162,9 +162,6 @@ impl FaultLatch {
     }
 }
 
-/// How long to wait before retrying MLX90393 initialization after a failure.
-const MLX_RETRY_DELAY: Duration = Duration::from_millis(500);
-
 fn fault_kind<E>(error: &crate::Error<E>) -> FaultKind {
     match error {
         crate::Error::Infinite => FaultKind::InvalidData,
@@ -194,19 +191,12 @@ impl<I: I2c + 'static> TleState<I> {
         };
 
         match result {
-            Ok(field) => {
-                self.fault = None;
-                Some(field)
-            }
-            Err(crate::Error::Infinite) => {
-                self.fault = Some(FaultKind::InvalidData);
-                None
-            }
+            Ok(field) => Some(field),
             Err(error) => {
                 defmt::error!("failed to read TLE: {}", Display2Format(&error));
-                self.fault = Some(FaultKind::OutOfRange);
-                // A dead TLE493D must not be addressed again: every further
-                // transfer would only block the loop until the I2C timeout.
+                self.fault = Some(fault_kind(&error));
+                // Sensor errors are unrecoverable: stop addressing the sensor
+                // so a failed transfer cannot stall the loop on every tick.
                 self.sensor = None;
                 None
             }
@@ -215,19 +205,17 @@ impl<I: I2c + 'static> TleState<I> {
 }
 
 struct MlxState<M: I2c> {
-    sensor: MlxSensor<M>,
+    sensor: Option<MlxSensor<M>>,
     ready: bool,
     fault: Option<FaultKind>,
-    retry_at: Instant,
 }
 
 impl<M: I2c> MlxState<M> {
     fn new(sensor: MlxSensor<M>) -> Self {
         Self {
-            sensor,
+            sensor: Some(sensor),
             ready: false,
             fault: None,
-            retry_at: Instant::now(),
         }
     }
 
@@ -235,22 +223,23 @@ impl<M: I2c> MlxState<M> {
         self.ready
     }
 
-    /// Initializes the MLX90393, or retries initialization after the backoff.
-    fn poll_retry(&mut self) {
-        if self.ready || Instant::now() < self.retry_at {
-            return;
-        }
+    /// Initializes the MLX90393 once. A failure is permanent.
+    fn init(&mut self) {
+        let result = match self.sensor.as_mut() {
+            Some(sensor) => configure_mlx(sensor),
+            None => return,
+        };
 
-        match configure_mlx(&mut self.sensor) {
+        match result {
             Ok(()) => {
                 defmt::info!("MLX90393 initialized");
                 self.ready = true;
-                self.fault = None;
             }
             Err(error) => {
                 defmt::error!("failed to initialize MLX: {}", Display2Format(&error));
                 self.fault = Some(fault_kind(&error));
-                self.retry_at = Instant::now() + MLX_RETRY_DELAY;
+                self.sensor = None;
+                self.ready = false;
             }
         }
     }
@@ -260,20 +249,18 @@ impl<M: I2c> MlxState<M> {
             return None;
         }
 
-        match read_mlx(&mut self.sensor, mlx_offset) {
-            Ok(field) => {
-                self.fault = None;
-                Some(field)
-            }
-            Err(crate::Error::Infinite) => {
-                self.fault = Some(FaultKind::InvalidData);
-                None
-            }
+        let result = match self.sensor.as_mut() {
+            Some(sensor) => read_mlx(sensor, mlx_offset),
+            None => return None,
+        };
+
+        match result {
+            Ok(field) => Some(field),
             Err(error) => {
                 defmt::error!("failed to read MLX: {}", Display2Format(&error));
-                self.fault = Some(FaultKind::OutOfRange);
+                self.fault = Some(fault_kind(&error));
                 self.ready = false;
-                self.retry_at = Instant::now() + MLX_RETRY_DELAY;
+                self.sensor = None;
                 None
             }
         }
@@ -370,6 +357,8 @@ async fn fetch_readings<I: I2c + 'static, M: I2c + 'static>(
     let mut tracker = field_map::Tracker::new();
     let mut applied_offsets = orientation_offsets();
 
+    mlx.init();
+
     loop {
         Timer::after_millis(docking::constants::ORIENTATION_DELAY).await;
 
@@ -391,8 +380,6 @@ async fn fetch_readings<I: I2c + 'static, M: I2c + 'static>(
             axis_control.reset();
         }
         let (tle_offset, mlx_offset) = offsets;
-
-        mlx.poll_retry();
 
         if sender.take_calibration_request(CalibrationModule::Rotation) {
             defmt::info!("orientation calibration started");

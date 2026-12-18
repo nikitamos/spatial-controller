@@ -17,6 +17,7 @@ use crate::{
         CalibrationProfile, Fault, FaultKind, PositionModuleFault, Quaternion, RawPosition,
         RawRotation, RotationMeasurement, RotationModuleFault, RotationSensorId, fault,
     },
+    logs::{self, LogConfig},
     service::{DaemonState, SpatialService},
 };
 
@@ -37,6 +38,21 @@ pub async fn serve(path: impl AsRef<Path>) -> std::io::Result<()> {
             exit(1);
         }
     };
+
+    // Collect decoded device logs in the background. A missing ELF only
+    // disables this optional stream; the gRPC daemon still runs.
+    match LogConfig::from_env() {
+        Ok(config) => {
+            let registry = ctrl.log_registry();
+            match logs::spawn_collector(config, move |entry| registry.publish(entry)) {
+                Ok(_collector) => {}
+                Err(error) => {
+                    tracing::warn!(error = %error, "device log collection disabled");
+                }
+            }
+        }
+        Err(error) => tracing::warn!(error = %error, "invalid device log configuration"),
+    }
 
     crate::service::serve(path, SpatialService::new(state, ctrl)).await
 }

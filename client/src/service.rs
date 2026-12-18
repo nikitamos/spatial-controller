@@ -7,10 +7,10 @@
 use std::{
     path::PathBuf,
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 use docking::reports::{
@@ -39,8 +39,6 @@ use crate::{
     },
 };
 
-const LOG_ORIGIN: &str = "host-daemon";
-
 /// How long the daemon waits for the device to finish a calibration.
 const CALIBRATION_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -53,7 +51,6 @@ type ResponseStream<T> =
 /// Shared state for the daemon service.
 #[derive(Clone)]
 pub struct DaemonState {
-    last_log: Arc<Mutex<LogEntry>>,
     calibration_busy: Arc<AtomicBool>,
     /// Overrides `~/.config/spatial-controller/calibration.pb` (used by tests).
     profile_path: Option<Arc<PathBuf>>,
@@ -61,15 +58,7 @@ pub struct DaemonState {
 
 impl Default for DaemonState {
     fn default() -> Self {
-        let last_log = LogEntry {
-            content: "spatial daemon started".to_owned(),
-            origin: LOG_ORIGIN.to_owned(),
-            severity: LogSeverity::Info as i32,
-            timestamp: now_timestamp(),
-        };
-
         Self {
-            last_log: Arc::new(Mutex::new(last_log)),
             calibration_busy: Arc::new(AtomicBool::new(false)),
             profile_path: None,
         }
@@ -99,14 +88,6 @@ impl DaemonState {
             profile_path: Some(Arc::new(path.into())),
             ..Self::default()
         }
-    }
-
-    /// Return the most recent log entry.
-    pub fn last_log(&self) -> LogEntry {
-        self.last_log
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
     }
 
     /// Store or replace the persisted calibration profile.
@@ -276,22 +257,23 @@ impl<C: ControllerEventSource + Clone> SpatialControllerDaemon for SpatialServic
         &self,
         request: Request<LogFilter>,
     ) -> Result<Response<Self::WatchLogsStream>, Status> {
-        let _min_severity = LogSeverity::try_from(request.into_inner().min_severity)
+        let min_severity = LogSeverity::try_from(request.into_inner().min_severity)
             .map_err(|_| Status::invalid_argument("unknown log severity"))?;
 
-        // let stream = event_stream(&self.state, move |event| match event {
-        //     Event::Log(entry) => LogSeverity::try_from(entry.severity)
-        //         .ok()
-        //         .filter(|severity| *severity >= min_severity)
-        //         .map(|_| entry),
-        //     _ => None,
-        // });
+        let live = self.controller.subscribe_logs();
+        let stream = Self::wrap_receiver(live).filter_map(move |item| match item {
+            Ok(entry) => LogSeverity::try_from(entry.severity)
+                .ok()
+                .filter(|severity| *severity >= min_severity)
+                .map(|_| Ok(entry)),
+            Err(status) => Some(Err(status)),
+        });
 
-        Ok(Response::new(Box::new(tokio_stream::empty())))
+        Ok(Response::new(Box::new(stream)))
     }
 
     async fn last_log(&self, _request: Request<()>) -> Result<Response<LogEntry>, Status> {
-        Ok(Response::new(self.state.last_log()))
+        Ok(Response::new(self.controller.last_log()))
     }
 
     type RawRotationsStream = ResponseStream<RawRotation>;
@@ -539,13 +521,4 @@ pub async fn serve(
         .serve_with_incoming(incoming)
         .await
         .map_err(std::io::Error::other)
-}
-
-fn now_timestamp() -> String {
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis())
-        .unwrap_or(0);
-
-    format!("t={millis}ms")
 }

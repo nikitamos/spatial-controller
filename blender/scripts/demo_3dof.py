@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Simple 3DoF orientation demo: cube follows the ball (yaw + pitch + roll).
 
-Uses 3D NN over all sweep poses (both pitch-sweeps and roll-sweeps).
-Hysteresis penalty is on all three angles. In the corner, "src" tells
-you where the winning pose came from: "roll sweep" means roll is
-data-backed; "pitch sweep (assumed 0)" means we're in a (yaw, pitch)
-region with no roll data yet — roll shown as 0 is a guess.
+Roll is only recoverable where the field map contains roll-sweep poses
+(currently the yaw=0, pitch=0 slice). The tracker keeps two candidate pools:
+pitch-sweep poses (roll assumed 0) and roll-sweep poses. A hysteresis gate on
+the field distances decides which pool is used, so noise near the boundary
+does not flip the cube between roll and no-roll modes. In the corner, "src"
+shows whether the active pose is data-backed ("roll sweep") or roll=0 is a
+guess ("pitch sweep").
 """
 
 from __future__ import annotations
@@ -40,38 +42,81 @@ from demo_2dof import (  # noqa: E402
 
 
 class Tracker3D:
-    """3-angle NN tracker: hysteresis + interpolation + EMA."""
+    """Two-pool tracker: mode hysteresis + angle hysteresis + interpolation + EMA.
 
-    def __init__(self, nn, hysteresis_weight=5.0, top_k=6, smooth=0.7, interpolate=True):
-        self.nn = nn
+    The pitch-only pool covers (yaw, pitch) at roll=0; the roll pool contains
+    the recorded roll sweeps. Switching between them uses the nearest field
+    distances with a deadband of ``roll_margin`` sigma: entering roll mode
+    requires the roll candidate to be better by that margin, and leaving
+    requires the pitch candidate to be better by the same margin. Within the
+    active pool, poses are selected with the usual angle hysteresis penalty
+    (yaw/20, pitch/3, roll/3), interpolated, and smoothed.
+    """
+
+    def __init__(
+        self,
+        pitch_nn,
+        roll_nn=None,
+        hysteresis_weight=5.0,
+        roll_margin=2.0,
+        top_k=6,
+        smooth=0.7,
+        interpolate=True,
+    ):
+        self.pitch_nn = pitch_nn
+        self.roll_nn = roll_nn
         self.k = top_k
         self.w = hysteresis_weight
+        self.roll_margin = roll_margin
         self.smooth = smooth
         self.interpolate = interpolate
         self.prev_yaw = None
         self.prev_pitch = None
         self.prev_roll = None
+        self.in_roll_mode = False
+        self.last_mode = "pitch"
         self.last_winner = None
 
+    def _select_winner(self, candidates):
+        if self.prev_yaw is None:
+            return candidates[0]
+
+        best = None
+        for pose, d, r in candidates:
+            dy = abs(angle_diff_deg(pose["yaw_deg"], self.prev_yaw))
+            dp = abs(angle_diff_deg(pose["pitch_deg"], self.prev_pitch))
+            dr = abs(angle_diff_deg(pose.get("roll_deg", 0.0), self.prev_roll))
+            score = d + self.w * (dy / 20.0 + dp / 3.0 + dr / 3.0)
+            if best is None or score < best[0]:
+                best = (score, pose, d, r)
+        return best[1:]
+
     def update(self, field):
-        candidates = self.nn.top_k(field, self.k)
-        if not candidates:
+        pitch_candidates = self.pitch_nn.top_k(field, self.k)
+        roll_candidates = (
+            self.roll_nn.top_k(field, self.k) if self.roll_nn is not None else []
+        )
+        if not pitch_candidates and not roll_candidates:
             return None
 
-        if self.prev_yaw is None:
-            winner_pose, winner_dist, winner_ratio = candidates[0]
+        if roll_candidates and not pitch_candidates:
+            use_roll = True
+        elif roll_candidates and pitch_candidates:
+            roll_dist = roll_candidates[0][1]
+            pitch_dist = pitch_candidates[0][1]
+            if self.in_roll_mode:
+                use_roll = roll_dist <= pitch_dist + self.roll_margin
+            else:
+                use_roll = roll_dist + self.roll_margin < pitch_dist
         else:
-            best = None
-            for pose, d, r in candidates:
-                dy = abs(angle_diff_deg(pose["yaw_deg"], self.prev_yaw))
-                dp = abs(angle_diff_deg(pose["pitch_deg"], self.prev_pitch))
-                dr = abs(angle_diff_deg(pose.get("roll_deg", 0.0), self.prev_roll))
-                score = d + self.w * (dy / 20.0 + dp / 3.0 + dr / 3.0)
-                if best is None or score < best[0]:
-                    best = (score, pose, d, r)
-            _, winner_pose, winner_dist, winner_ratio = best
+            use_roll = False
 
+        self.in_roll_mode = use_roll
+        self.last_mode = "roll" if use_roll else "pitch"
+        candidates = roll_candidates if use_roll else pitch_candidates
+        winner_pose, winner_dist, winner_ratio = self._select_winner(candidates)
         self.last_winner = winner_pose
+
         wy = winner_pose["yaw_deg"]
         wp = winner_pose["pitch_deg"]
         wr = winner_pose.get("roll_deg", 0.0)
@@ -91,12 +136,18 @@ class Tracker3D:
             if len(close) >= 2:
                 weights = [1.0 / (d + 1e-6) for _, d in close]
                 total = sum(weights)
-                yaw = wy + sum(w * angle_diff_deg(p["yaw_deg"], wy)
-                               for (p, _), w in zip(close, weights)) / total
-                pitch = wp + sum(w * angle_diff_deg(p["pitch_deg"], wp)
-                                 for (p, _), w in zip(close, weights)) / total
-                roll = wr + sum(w * angle_diff_deg(p.get("roll_deg", 0.0), wr)
-                                for (p, _), w in zip(close, weights)) / total
+                yaw = wy + sum(
+                    w * angle_diff_deg(p["yaw_deg"], wy)
+                    for (p, _), w in zip(close, weights)
+                ) / total
+                pitch = wp + sum(
+                    w * angle_diff_deg(p["pitch_deg"], wp)
+                    for (p, _), w in zip(close, weights)
+                ) / total
+                roll = wr + sum(
+                    w * angle_diff_deg(p.get("roll_deg", 0.0), wr)
+                    for (p, _), w in zip(close, weights)
+                ) / total
             else:
                 yaw, pitch, roll = wy, wp, wr
         else:
@@ -104,7 +155,9 @@ class Tracker3D:
 
         if self.prev_yaw is not None and self.smooth < 1.0:
             yaw = self.prev_yaw + self.smooth * angle_diff_deg(yaw, self.prev_yaw)
-            pitch = self.prev_pitch + self.smooth * angle_diff_deg(pitch, self.prev_pitch)
+            pitch = self.prev_pitch + self.smooth * angle_diff_deg(
+                pitch, self.prev_pitch
+            )
             roll = self.prev_roll + self.smooth * angle_diff_deg(roll, self.prev_roll)
             yaw %= 360.0
             pitch %= 360.0
@@ -127,6 +180,12 @@ def main(argv=None):
     parser.add_argument("--sensors", default="auto")
     parser.add_argument("--fps", type=float, default=20.0)
     parser.add_argument("--hysteresis", type=float, default=5.0)
+    parser.add_argument(
+        "--roll-margin",
+        type=float,
+        default=2.0,
+        help="field-distance deadband between pitch and roll modes, sigma",
+    )
     parser.add_argument("--smooth", type=float, default=0.7)
     args = parser.parse_args(argv)
 
@@ -138,13 +197,18 @@ def main(argv=None):
     sigma = _sensor_noise(all_poses, sensors)
 
     poses = [p for p in all_poses if p.get("source") == "sweep"]
-    n_pitch = sum(1 for p in poses if p.get("sweep_id", "").endswith("_pitch"))
-    n_roll = sum(1 for p in poses if "_roll" in p.get("sweep_id", ""))
+    pitch_poses = [p for p in poses if not winner_has_roll_data(p)]
+    roll_poses = [p for p in poses if winner_has_roll_data(p)]
+    n_pitch = len(pitch_poses)
+    n_roll = len(roll_poses)
 
-    nn = NearestPose(poses, sensors, sigma)
+    pitch_nn = NearestPose(pitch_poses, sensors, sigma)
+    roll_nn = NearestPose(roll_poses, sensors, sigma) if roll_poses else None
     tracker = Tracker3D(
-        nn,
+        pitch_nn,
+        roll_nn,
         hysteresis_weight=args.hysteresis,
+        roll_margin=args.roll_margin,
         top_k=6,
         smooth=args.smooth,
         interpolate=True,
@@ -154,6 +218,11 @@ def main(argv=None):
     print(f"sensors: {', '.join(sensors)}")
     if n_roll == 0:
         print("WARNING: no roll-sweep data — roll will stay at 0")
+    else:
+        print(
+            "roll: data-backed only near recorded roll sweeps "
+            f"(mode deadband {args.roll_margin:g} sigma)"
+        )
 
     reader = FieldReader(socket_path, sensors)
     reader.start()

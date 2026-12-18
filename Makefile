@@ -22,6 +22,7 @@ device-attach: ## Attach probe-rs to the connected device
 	probe-rs attach device/target/thumbv7em-none-eabihf/debug/spatial --chip STM32F411CE
 
 HOST_ARGS ?= device/target/thumbv7em-none-eabihf/debug/spatial
+FIRMWARE_ELF ?= $(HOST_ARGS)
 
 host-run:
 	cargo run -p client -- $(HOST_ARGS)
@@ -43,7 +44,7 @@ daemon: ## Build the daemon
 	$(CARGO) build -p client
 
 daemon-run: ## Run the daemon
-	$(CARGO) run -p client --bin spatial-daemon -- $(DAEMON_SOCKET)
+	SPATIAL_FIRMWARE_ELF=$(FIRMWARE_ELF) $(CARGO) run -p client --bin spatial-daemon -- $(DAEMON_SOCKET)
 
 mock-daemon: ## Run the mock daemon
 	$(CARGO) run -p client --bin mock_daemon -- $(DAEMON_SOCKET)

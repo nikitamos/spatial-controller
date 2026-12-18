@@ -18,7 +18,7 @@ The host side is Linux/Unix-only. Abstract sockets are a Linux feature.
 | Path | Contents |
 | --- | --- |
 | `contracts/` | Single source of truth: `daemon.proto` |
-| `client/` | Host Rust crate: daemon, mock daemon, defmt log reader |
+| `client/` | Host Rust crate: daemon, mock daemon, defmt log collector |
 | `docking/` | `no_std` shared HID report types and descriptor |
 | `device/` | Embedded firmware; **separate Cargo workspace** |
 | `blender/` | Python gRPC client (`spatial_blender`) |
@@ -104,8 +104,9 @@ Do not reintroduce filesystem socket handling (`/tmp/*.sock`, `remove_file`,
 - `client/src/service.rs`: tonic service; bridges broadcast channels to streaming
   RPCs.
 - `client/src/mock.rs`: deterministic mock service used by all client tests.
-- `client/src/logs.rs`: separate `client` binary that decodes `defmt` logs from
-  the firmware ELF over serial.
+- `client/src/logs.rs`: shared `defmt` log reader/decoder for the standalone
+  `client` binary and the daemon's background device-log collector. Configured
+  by `SPATIAL_FIRMWARE_ELF`, `SPATIAL_LOG_PORT`, and `SPATIAL_LOG_BAUD`.
 - Controller polling runs on a dedicated thread and publishes `Position` /
   `Rotation` events through `tokio::sync::broadcast` channels.
 - `docking` is `#![no_std]` and shared with firmware. Do not add `std`

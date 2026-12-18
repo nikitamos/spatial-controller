@@ -327,8 +327,9 @@ impl Module for ShiftModule {
             frames = frames.wrapping_add(1);
             if frames.is_multiple_of(LOG_EVERY) {
                 defmt::debug!(
-                    "raw={} feat={} pos={} fault=0x{:x} suspect=0x{:x} sat=0x{:x}",
+                    "raw={} spread={} feat={} pos={} fault=0x{:x} suspect=0x{:x} sat=0x{:x}",
                     frame.raw,
+                    frame.spread,
                     features(&frame).to_array(),
                     last.to_array(),
                     health.fault_mask,

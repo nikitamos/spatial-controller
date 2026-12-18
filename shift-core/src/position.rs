@@ -411,6 +411,7 @@ mod tests {
     fn frame(fields: [f32; 5]) -> HallFrame {
         HallFrame {
             raw: [2048; 5],
+            spread: [0; 5],
             field: fields,
             faulted: [false; 5],
             saturated: [false; 5],

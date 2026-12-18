@@ -20,6 +20,10 @@ pub const SENSORS: usize = 5;
 pub struct HallFrame {
     /// Averaged ADC codes.
     pub raw: [u16; SENSORS],
+    /// Peak-to-peak spread of the oversamples behind `raw`, in ADC counts.
+    /// A connected sensor is typically quiet within a burst; a noisy or
+    /// floating input often has a much larger spread.
+    pub spread: [u16; SENSORS],
     /// Deviation from the quiescent level, in ADC counts.
     pub field: [f32; SENSORS],
     /// Electrical fault confirmed by the range check.

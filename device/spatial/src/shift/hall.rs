@@ -107,6 +107,7 @@ impl HallArray {
     pub fn sample(&mut self) -> HallFrame {
         let mut frame = HallFrame {
             raw: [0; SENSORS],
+            spread: [0; SENSORS],
             field: [0.0; SENSORS],
             faulted: [false; SENSORS],
             saturated: [false; SENSORS],
@@ -116,8 +117,13 @@ impl HallArray {
         let offsets = offsets();
         for i in 0..SENSORS {
             let mut sum = 0u32;
+            let mut low = u16::MAX;
+            let mut high = 0u16;
             for _ in 0..OVERSAMPLING {
-                sum += self.adc.blocking_read(&mut self.channels[i], SAMPLE_TIME) as u32;
+                let sample = self.adc.blocking_read(&mut self.channels[i], SAMPLE_TIME);
+                sum += sample as u32;
+                low = low.min(sample);
+                high = high.max(sample);
             }
             let raw = (sum / OVERSAMPLING) as u16;
 
@@ -125,6 +131,7 @@ impl HallArray {
 
             let c = &self.calibration;
             frame.raw[i] = raw;
+            frame.spread[i] = high - low;
             frame.faulted[i] = self.faulty[i];
             frame.saturated[i] = !(SAT_LOW..=SAT_HIGH).contains(&raw);
             frame.valid[i] = !frame.faulted[i] && !frame.saturated[i];

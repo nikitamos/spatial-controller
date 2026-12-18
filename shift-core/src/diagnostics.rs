@@ -4,10 +4,14 @@
 //! sensor leaves the ADC input floating, and such an input often stays in
 //! the middle of the range, so the range check alone does not notice it.
 //!
-//! This module adds two dynamic checks on top of the range check:
+//! This module adds three dynamic checks on top of the range check:
 //!
+//! * `Noise` - the peak-to-peak spread of the oversamples inside one frame is
+//!   much larger than a quiet sensor has. This confirms a noisy input in a few
+//!   frames, independently of how the frame means happen to line up.
 //! * `Rough` - the reading changes much faster than a real magnet can move.
-//!   A floating input, a bad ground or a loose contact produces this.
+//!   A floating input, a bad ground or a loose contact produces this, including
+//!   lower-frequency garbage that a short oversample burst can miss.
 //! * `Stuck` - a corner sensor does not move while the other sensors do.
 //!   A shorted output, a lost supply or a frozen ADC channel produces this.
 //!
@@ -28,6 +32,13 @@ pub const WINDOW: usize = 25;
 /// Electrical faults are confirmed immediately because `HallArray` already
 /// debounces them.
 pub const FAULT_CONFIRM: u8 = 10;
+/// Peak-to-peak oversample spread (in ADC counts) that indicates a noisy or
+/// floating input. Healthy sensors vary by only a few counts within a frame.
+pub const NOISE_SPREAD: u16 = 64;
+/// Consecutive frames with excessive oversample spread needed to confirm a
+/// noise fault (30 ms). This is faster than the frame-to-frame rough check
+/// because the spread inside one burst is specific to an unstable input.
+pub const NOISE_CONFIRM: u8 = 3;
 /// Consecutive bad frames needed to confirm a stuck corner (200 ms).
 pub const STUCK_CONFIRM: u8 = 20;
 /// Consecutive good frames before a faulted sensor is marked as recovering.
@@ -121,6 +132,7 @@ pub struct Diagnostics {
     /// Number of direction changes inside the activity window.
     reversals: [u16; SENSORS],
     state: [SensorState; SENSORS],
+    noise_bad: [u8; SENSORS],
     rough_bad: [u8; SENSORS],
     stuck_bad: [u8; SENSORS],
     sat_bad: [u8; SENSORS],
@@ -147,6 +159,7 @@ impl Diagnostics {
             span: [0; SENSORS],
             reversals: [0; SENSORS],
             state: [SensorState::Init; SENSORS],
+            noise_bad: [0; SENSORS],
             rough_bad: [0; SENSORS],
             stuck_bad: [0; SENSORS],
             sat_bad: [0; SENSORS],
@@ -171,14 +184,21 @@ impl Diagnostics {
 
         for i in 0..SENSORS {
             let out_of_range = frame.faulted[i];
-            let rough = self.diff[i] >= ROUGH_DIFF
-                && self.accel[i] >= ROUGH_ABS
-                && (self.reversals[i] >= REVERSALS_MIN
-                    || self.accel[i] > ROUGH_RATIO * (self.diff[i] + 1.0));
+            let noisy = frame.spread[i] >= NOISE_SPREAD;
+            let rough = noisy
+                || (self.diff[i] >= ROUGH_DIFF
+                    && self.accel[i] >= ROUGH_ABS
+                    && (self.reversals[i] >= REVERSALS_MIN
+                        || self.accel[i] > ROUGH_RATIO * (self.diff[i] + 1.0)));
             // The centre sensor is excluded: during pure X/Y motion its
             // reading is nearly constant even for a healthy sensor.
             let stuck = i < CORNERS && moving && self.span[i] <= STUCK_SPAN;
 
+            if noisy {
+                self.noise_bad[i] = self.noise_bad[i].saturating_add(1);
+            } else {
+                self.noise_bad[i] = 0;
+            }
             if rough {
                 self.rough_bad[i] = self.rough_bad[i].saturating_add(1);
             } else {
@@ -206,6 +226,7 @@ impl Diagnostics {
             // `frame.faulted` is already debounced by `HallArray`, so an
             // electrical fault is confirmed immediately here.
             let confirmed = out_of_range
+                || self.noise_bad[i] >= NOISE_CONFIRM
                 || self.rough_bad[i] >= FAULT_CONFIRM
                 || self.stuck_bad[i] >= STUCK_CONFIRM;
             self.advance(i, clean, confirmed);
@@ -387,9 +408,11 @@ impl Diagnostics {
             // A sensor that just changed state starts its confirmation
             // counters from scratch.
             if next == SensorState::Faulted {
+                self.noise_bad[i] = 0;
                 self.rough_bad[i] = 0;
                 self.stuck_bad[i] = 0;
             } else if next == SensorState::Ok {
+                self.noise_bad[i] = 0;
                 self.rough_bad[i] = 0;
                 self.stuck_bad[i] = 0;
                 self.good[i] = 0;
@@ -448,12 +471,22 @@ mod tests {
     use super::*;
 
     fn frame(raw: [u16; 5], saturated: [bool; 5], faulted: [bool; 5]) -> HallFrame {
+        frame_with_spread(raw, [0; 5], saturated, faulted)
+    }
+
+    fn frame_with_spread(
+        raw: [u16; 5],
+        spread: [u16; 5],
+        saturated: [bool; 5],
+        faulted: [bool; 5],
+    ) -> HallFrame {
         let mut valid = [true; 5];
         for i in 0..5 {
             valid[i] = !saturated[i] && !faulted[i];
         }
         HallFrame {
             raw,
+            spread,
             field: [0.0; 5],
             faulted,
             saturated,
@@ -524,5 +557,183 @@ mod tests {
             health.fault_mask
         );
         assert_eq!(health.system, SystemState::Failed);
+    }
+
+    #[test]
+    fn noisy_midrange_disconnect_is_confirmed_by_oversample_spread() {
+        let mut diag = Diagnostics::new();
+        let health = settle_neutral(&mut diag);
+        assert_eq!(health.system, SystemState::Running);
+
+        // Output wire open: the mean stays in the linear range (around 1600),
+        // but the oversamples inside each frame are visibly noisy.
+        let disconnected = frame_with_spread(
+            [2048, 2048, 1600, 2048, 2048],
+            [4, 4, 120, 4, 4],
+            [false; 5],
+            [false; 5],
+        );
+        let mut health = diag.update(&disconnected);
+        assert_eq!(health.suspect_mask, 1 << 2);
+        assert_eq!(health.fault_mask, 0);
+        health = diag.update(&disconnected);
+        assert_eq!(health.fault_mask, 0);
+        health = diag.update(&disconnected);
+        assert_eq!(health.fault_mask, 1 << 2);
+        assert_eq!(health.system, SystemState::Degraded);
+
+        for _ in 0..5 {
+            health = diag.update(&disconnected);
+            assert_eq!(health.fault_mask, 1 << 2);
+            assert_eq!(health.system, SystemState::Degraded);
+        }
+
+        // Reconnecting requires a sustained clean run before the fault clears.
+        // The smoothed roughness takes a few frames to decay first.
+        let clean = frame([2048; 5], [false; 5], [false; 5]);
+        let mut recovering_at = None;
+        for n in 0..40 {
+            health = diag.update(&clean);
+            assert_ne!(
+                health.sensors[2],
+                SensorState::Ok,
+                "cleared early at frame {n}"
+            );
+            if health.sensors[2] == SensorState::Recovering {
+                recovering_at = Some(n);
+                break;
+            }
+        }
+        assert!(recovering_at.is_some(), "sensor did not start recovering");
+        assert_eq!(health.fault_mask, 1 << 2);
+        for _ in 0..39 {
+            health = diag.update(&clean);
+        }
+        assert_eq!(health.sensors[2], SensorState::Recovering);
+        assert_eq!(health.fault_mask, 1 << 2);
+        health = diag.update(&clean);
+        assert_eq!(health.sensors[2], SensorState::Ok);
+        assert_eq!(health.fault_mask, 0);
+        assert_eq!(health.system, SystemState::Running);
+    }
+
+    fn assert_noisy_midrange_faults(sensor: usize, garbage: &[u16]) {
+        let mut diag = Diagnostics::new();
+        let _ = settle_neutral(&mut diag);
+        let mut faulted_at = None;
+        for (n, &sample) in garbage.iter().enumerate() {
+            let mut raw = [2048; 5];
+            raw[sensor] = sample;
+            let health = diag.update(&frame(raw, [false; 5], [false; 5]));
+            assert_eq!(health.saturated_mask, 0);
+            if health.fault_mask & (1 << sensor) != 0 {
+                faulted_at = Some(n + 1);
+                assert_eq!(health.system, SystemState::Degraded);
+                break;
+            }
+        }
+        let frame_number = faulted_at.expect("noisy midrange sensor was not faulted");
+        assert!(
+            frame_number <= FAULT_CONFIRM as usize + 5,
+            "rough fault took {frame_number} frames"
+        );
+    }
+
+    #[test]
+    fn positive_power_open_at_1200_with_garbage_is_detected_by_roughness() {
+        // Power + open: raw sits around 1200 (inside the valid range) and
+        // changes by garbage from frame to frame. Oversample spread is zero
+        // here to exercise the frame-to-frame roughness path.
+        let garbage = [
+            1200u16, 1460, 1120, 1390, 1180, 1520, 1090, 1400, 1160, 1480, 1210, 1430, 1130, 1450,
+            1180, 1500, 1150, 1380, 1220, 1420,
+        ];
+        assert_noisy_midrange_faults(0, &garbage);
+    }
+
+    #[test]
+    fn open_output_at_1600_with_garbage_is_detected_by_roughness() {
+        // Output wire open: the mean floats near 1600 (still in range) with
+        // the garbage pattern seen on real hardware.
+        let garbage = [
+            1588u16, 1620, 1641, 1584, 1593, 1576, 1515, 1643, 1901, 1714, 1363, 1610, 1595, 1620,
+            1580, 1630, 1590, 1640, 1560, 1650,
+        ];
+        assert_noisy_midrange_faults(0, &garbage);
+    }
+
+    #[test]
+    fn negative_power_open_at_3600_saturates_and_degrades() {
+        let mut diag = Diagnostics::new();
+        let _ = settle_neutral(&mut diag);
+
+        // Power - open: the input is pulled high (~3600), which is outside the
+        // sensor's linear range. After the debounce delay the module degrades.
+        let mut health = diag.update(&frame_with_spread(
+            [2048, 3600, 2048, 2048, 2048],
+            [0; 5],
+            [false, true, false, false, false],
+            [false; 5],
+        ));
+        assert_eq!(health.saturated_mask, 0b00010);
+        assert_eq!(health.sustained_saturation_mask, 0);
+        for _ in 0..(SATURATION_DEGRADE - 1) {
+            health = diag.update(&frame_with_spread(
+                [2048, 3600, 2048, 2048, 2048],
+                [0; 5],
+                [false, true, false, false, false],
+                [false; 5],
+            ));
+        }
+        assert_eq!(health.saturated_mask, 0b00010);
+        assert_eq!(health.sustained_saturation_mask, 0b00010);
+        assert_eq!(health.system, SystemState::Degraded);
+    }
+
+    #[test]
+    fn smooth_fast_magnet_motion_is_not_flagged() {
+        let mut diag = Diagnostics::new();
+        let mut health = settle_neutral(&mut diag);
+        assert_eq!(health.system, SystemState::Running);
+
+        const STEP: i32 = 30;
+        for n in 0..80i32 {
+            let offset = if n < 20 {
+                n * STEP
+            } else if n < 40 {
+                (40 - n) * STEP
+            } else if n < 60 {
+                -(n - 40) * STEP
+            } else {
+                -(80 - n) * STEP
+            };
+            let raw = (2048 + offset) as u16;
+            health = diag.update(&frame_with_spread([raw; 5], [8; 5], [false; 5], [false; 5]));
+            assert_eq!(health.fault_mask, 0, "fault at frame {n}");
+            assert_eq!(health.suspect_mask, 0, "suspect at frame {n}");
+            assert_eq!(
+                health.system,
+                SystemState::Running,
+                "not running at frame {n}"
+            );
+        }
+    }
+
+    #[test]
+    fn single_oversample_spike_does_not_confirm_a_fault() {
+        let mut diag = Diagnostics::new();
+        let _ = settle_neutral(&mut diag);
+
+        let spike = frame_with_spread([2048; 5], [4, 4, 120, 4, 4], [false; 5], [false; 5]);
+        let mut health = diag.update(&spike);
+        assert_eq!(health.fault_mask, 0);
+        assert_eq!(health.system, SystemState::Running);
+
+        let clean = frame_with_spread([2048; 5], [4; 5], [false; 5], [false; 5]);
+        for _ in 0..20 {
+            health = diag.update(&clean);
+            assert_eq!(health.fault_mask, 0);
+            assert_eq!(health.system, SystemState::Running);
+        }
     }
 }

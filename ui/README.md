@@ -24,6 +24,10 @@ to a simulator, and renders the device state in a single window.
 - **Orientation** — absolute `RX/RY/RZ` Euler angles displayed in degrees
   (±180°). The sources integrate the firmware's relative degree increments and
   wrap each angle to `(-180, 180]`.
+- **Calibration** — the **Calibrate orientation** button calls
+  `CalibrateOrientationModule` through a connected daemon (gRPC) source. It
+  shows progress and the outcome; direct HID and Demo sources disable the
+  button. Remove the ball and hold the controller still during the ~2 s run.
 - **Position health** — module state (`INIT`/`RUNNING`/`DEGRADED`/`FAILED`),
   fault/suspect/saturated/sustained-saturation sensor masks (`D1 = bit 0` …
   `D5 = bit 4`) and the `verified` flag. Streamed from `WatchPositionHealth` in
@@ -73,14 +77,14 @@ simulator ──────┘
 
 - `telemetry.h` — `PositionSample`, `RotationSample` (absolute Euler degrees),
   `PositionHealthSample`, `LogLine` and the `TelemetrySource` interface
-  (including `expectedPeriodMs()` for the watchdog). Position samples are
-  normalized to `[-1, 1]` by the source, so widgets never deal with wire
-  formats.
+  (including `expectedPeriodMs()` for the watchdog and calibration requests).
+  Position samples are normalized to `[-1, 1]` by the source, so widgets never
+  deal with wire formats.
 - `grpc_source.{h,cpp}` — wraps `SpatialClient`; subscribes to `RawPositions`,
   `RawRotations`, `WatchLogs` and `WatchPositionHealth`; integrates rotation
   deltas into degrees and reconnects each stream independently (normal stream
-  completion reopens only that stream). Compiled only when Qt Grpc/Protobuf are
-  available.
+  completion reopens only that stream). It also runs orientation calibration
+  requests. Compiled only when Qt Grpc/Protobuf are available.
 - `hid_source.{h,cpp}` — direct USB HID transport over Linux `hidraw`; matches
   VID/PID and the Multi-Axis Controller usage, reads reports with
   `QSocketNotifier`, integrates rotation deltas, forwards health reports,
@@ -186,25 +190,31 @@ ctest --test-dir ui/build -R hid_report --output-on-failure
 `Qt6::Grpc`, `Qt6::Protobuf`, `Qt6::ProtobufWellKnownTypes` and
 `Qt6::Network`. Ubuntu 24.04 ships Qt 6.4.2 **without** the Grpc/Protobuf
 modules, so on that machine the app selects USB HID by default and shows an
-explanation if **Daemon** is chosen. Use a Qt installation that includes the
-Grpc and Protobuf modules (for example the Qt online installer) and configure;
-CMake prints `building the visualizer without the gRPC daemon transport` when
-they are missing. Direct HID and Demo modes are always available.
+explanation if **Daemon** is chosen. The daemon uses Linux abstract Unix
+sockets (`unix-abstract:`), which QtGrpc only supports starting with **Qt
+6.10**; older QtGrpc builds only implement `unix:` for filesystem sockets and
+fail at runtime with `Network error occurred`. Use a Qt >= 6.10 installation
+that includes the Grpc and Protobuf modules (for example the Qt online
+installer) and configure; CMake prints why the gRPC transport is disabled when
+the modules are missing or older. Direct HID and Demo modes are always
+available.
 
-## Next step: faults and calibration controls in the UI
+## Next step: faults and remaining calibration controls in the UI
 
 The daemon contract exposes sensor faults (`WatchFaults`/`ActiveFaults`),
 position health (`WatchPositionHealth`, already rendered by the health card),
 calibration RPCs (`CalibrateOrientationModule`, `CalibrateShiftModule`),
 calibration-profile upload/download and device reset; `SpatialClient` wraps
-these RPCs.
+these RPCs. Orientation calibration is wired to the **Calibration** card in
+daemon mode.
 
 Still not consumed by the visualizer:
 
 - subscribe to `WatchFaults` and colour the sensor overlays from active faults
   (for example cyan = OK, amber = faulted suspect, red = active fault);
 - show a detailed active-fault summary beyond the position-health masks;
-- add calibration/profile controls that call the existing client wrappers.
+- add controls for shift calibration, calibration-profile upload/download and
+  device reset.
 
 The shift module still computes a richer health model than the contract
 exposes, so extended masks can be added later without changing this flow.
@@ -218,7 +228,8 @@ exposes, so extended masks can be added later without changing this flow.
   a direct `hidraw` source for machines without the Qt Grpc modules.
 - The daemon contract does not expose the button bitfield yet, so buttons only
   appear in direct HID mode. Position health and faults are in `daemon.proto`;
-  the health card consumes position health, while `WatchFaults` and the
-  calibration/profile RPCs are not rendered or called by the UI yet.
+  the health card consumes position health and the Calibration card invokes
+  `CalibrateOrientationModule`, while `WatchFaults`, shift calibration,
+  calibration-profile and reset RPCs are not rendered or called by the UI yet.
 - The log dock is hidden by default to keep the control panel compact; the
   **Logs** button and **View → Daemon log** action toggle it.

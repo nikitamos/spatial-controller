@@ -7,6 +7,7 @@
 
 #include "spatial_client.h"
 
+using some::spatial::daemon::CalibrationResult;
 using some::spatial::daemon::LogEntry;
 using some::spatial::daemon::PositionHealth;
 using some::spatial::daemon::RawPosition;
@@ -60,6 +61,52 @@ GrpcTelemetrySource::~GrpcTelemetrySource()
 QString GrpcTelemetrySource::displayName() const
 {
     return QStringLiteral("gRPC daemon");
+}
+
+bool GrpcTelemetrySource::calibrateOrientationModule()
+{
+    if (!m_running || !m_client || m_calibration)
+        return false;
+
+    m_calibration = m_client->calibrateOrientationModule();
+    auto *reply = m_calibration.get();
+    connect(reply, &QGrpcOperation::finished, this,
+            [this, reply](const QGrpcStatus &status) {
+                bool success = false;
+                QString message;
+
+                if (!status.isOk()) {
+                    message = QStringLiteral("orientation calibration failed: %1")
+                                  .arg(status.message());
+                } else if (auto result = reply->read<CalibrationResult>()) {
+                    const auto module = result->module();
+                    const auto outcome = result->status();
+                    if (module
+                        != some::spatial::daemon::ModuleIdGadget::ModuleId::
+                            MODULE_ID_ROTATION) {
+                        message = QStringLiteral(
+                            "orientation calibration returned the wrong module");
+                    } else if (outcome
+                               == some::spatial::daemon::CalibrationStatusGadget::
+                                   CalibrationStatus::
+                                       CALIBRATION_STATUS_SUCCESS) {
+                        success = true;
+                        message = QStringLiteral(
+                            "orientation calibration succeeded");
+                    } else {
+                        message = QStringLiteral(
+                            "orientation calibration failed on the device");
+                    }
+                } else {
+                    message = QStringLiteral(
+                        "orientation calibration returned no result");
+                }
+
+                if (m_calibration.get() == reply)
+                    m_calibration.release()->deleteLater();
+                emit calibrationFinished(success, message);
+            });
+    return true;
 }
 
 QGrpcServerStream *GrpcTelemetrySource::streamFor(Stream stream) const
@@ -340,6 +387,7 @@ void GrpcTelemetrySource::teardown()
     clearStream(Stream::Rotations);
     clearStream(Stream::Logs);
     clearStream(Stream::Health);
+    m_calibration.reset();
     m_lastLog.reset();
     m_client.reset();
 }

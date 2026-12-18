@@ -665,6 +665,29 @@ QWidget *MainWindow::buildSidePanel()
     cardLayout(orientation)->addLayout(rotationGrid);
     layout->addWidget(orientation);
 
+    // ----- Calibration -----
+    QFrame *calibration = createCard(
+        QStringLiteral("CALIBRATION"),
+        QStringLiteral("Orientation hard-iron calibration · remove the ball "
+                       "and hold the controller still (~2 s)"));
+    m_calibrationStatusLabel =
+        new QLabel(QStringLiteral("Not connected"), calibration);
+    m_calibrationStatusLabel->setObjectName(QStringLiteral("cardHint"));
+    m_calibrationStatusLabel->setWordWrap(true);
+    m_calibrationStatusLabel->setStyleSheet(QStringLiteral("color: #64748b;"));
+    cardLayout(calibration)->addWidget(m_calibrationStatusLabel);
+
+    m_calibrateButton = new QPushButton(
+        QStringLiteral("Calibrate orientation"), calibration);
+    m_calibrateButton->setCursor(Qt::PointingHandCursor);
+    m_calibrateButton->setToolTip(
+        QStringLiteral("Run orientation-module calibration through the daemon. "
+                       "Remove the ball and keep the device still."));
+    connect(m_calibrateButton, &QPushButton::clicked, this,
+            &MainWindow::calibrateOrientation);
+    cardLayout(calibration)->addWidget(m_calibrateButton);
+    layout->addWidget(calibration);
+
     // ----- Position health -----
     QFrame *health = createCard(
         QStringLiteral("POSITION HEALTH"),
@@ -770,6 +793,15 @@ void MainWindow::updateControls()
         m_socketEdit->setEnabled(!m_source && daemon);
     if (m_sourceCombo)
         m_sourceCombo->setEnabled(!m_source);
+
+    if (m_calibrateButton) {
+        const bool canCalibrate = m_source && m_connected
+            && m_source->supportsCalibration() && !m_calibrating;
+        m_calibrateButton->setEnabled(canCalibrate);
+        m_calibrateButton->setText(
+            m_calibrating ? QStringLiteral("Calibrating…")
+                          : QStringLiteral("Calibrate orientation"));
+    }
 }
 
 void MainWindow::startSource()
@@ -837,11 +869,14 @@ void MainWindow::stopSource()
     m_watchdogArmed = false;
     m_stale = false;
     m_lost = false;
+    m_calibrating = false;
     m_connectionDetail.clear();
     m_lastSample.invalidate();
     m_watchdogClock.invalidate();
     m_view->setStale(false);
     resetHealthCard();
+    setCalibrationStatus(QStringLiteral("Not connected"),
+                         QStringLiteral("#64748b"));
 
     m_connectButton->setText(QStringLiteral("Connect"));
     m_view->setOnline(false);
@@ -891,15 +926,25 @@ void MainWindow::setSource(TelemetrySource *source)
             &MainWindow::onConnectionChanged);
     connect(m_source, &TelemetrySource::errorOccurred, this,
             &MainWindow::onError);
+    connect(m_source, &TelemetrySource::calibrationFinished, this,
+            &MainWindow::onCalibrationFinished);
 
     m_connected = false;
     m_hasTelemetry = false;
     m_watchdogArmed = false;
     m_stale = false;
     m_lost = false;
+    m_calibrating = false;
     m_connectionDetail.clear();
     m_hasHealth = false;
     m_lastHealth = {};
+
+    if (m_source->supportsCalibration())
+        setCalibrationStatus(QStringLiteral("Connecting to daemon…"),
+                             QStringLiteral("#64748b"));
+    else
+        setCalibrationStatus(QStringLiteral("Requires Daemon (gRPC) source"),
+                             QStringLiteral("#64748b"));
 
     m_view->clearTrail();
     m_view->setStale(false);
@@ -1052,9 +1097,26 @@ void MainWindow::onConnectionChanged(bool connected, const QString &detail)
         m_watchdogArmed = true;
         if (!m_stale)
             updatePill(true, detail);
+        if (m_source && m_source->supportsCalibration() && !m_calibrating) {
+            setCalibrationStatus(
+                QStringLiteral("Ready — remove the ball and hold still (~2 s)"),
+                QStringLiteral("#166534"));
+        }
+        updateControls();
         statusBar()->showMessage(
             QStringLiteral("Connected · %1").arg(detail), 5000);
         return;
+    }
+
+    if (m_calibrating) {
+        m_calibrating = false;
+        setCalibrationStatus(
+            QStringLiteral("Calibration interrupted — connection lost"),
+            QStringLiteral("#b91c1c"));
+    } else if (m_source && m_source->supportsCalibration()) {
+        setCalibrationStatus(detail.isEmpty() ? QStringLiteral("Not connected")
+                                              : detail,
+                             QStringLiteral("#64748b"));
     }
 
     m_hasTelemetry = false;
@@ -1071,6 +1133,7 @@ void MainWindow::onConnectionChanged(bool connected, const QString &detail)
     if (m_buttonsLabel)
         m_buttonsLabel->setText(QStringLiteral("—"));
 
+    updateControls();
     statusBar()->showMessage(detail, 5000);
 }
 
@@ -1228,6 +1291,52 @@ void MainWindow::checkWatchdog()
         statusBar()->showMessage(
             QStringLiteral("Telemetry stale — waiting for device data"), 5000);
     }
+}
+
+void MainWindow::calibrateOrientation()
+{
+    if (!m_source || !m_connected || !m_source->supportsCalibration()
+        || m_calibrating) {
+        return;
+    }
+
+    if (!m_source->calibrateOrientationModule()) {
+        const QString message =
+            QStringLiteral("Could not start orientation calibration");
+        setCalibrationStatus(message, QStringLiteral("#b91c1c"));
+        statusBar()->showMessage(message, 5000);
+        return;
+    }
+
+    m_calibrating = true;
+    setCalibrationStatus(
+        QStringLiteral("Calibrating orientation — remove the ball and hold "
+                       "still (~2 s)…"),
+        QStringLiteral("#b45309"));
+    updateControls();
+}
+
+void MainWindow::onCalibrationFinished(bool success, const QString &message)
+{
+    m_calibrating = false;
+    updateControls();
+    setCalibrationStatus(message,
+                         success ? QStringLiteral("#166534")
+                                 : QStringLiteral("#b91c1c"));
+    appendLog({QDateTime::currentDateTime().toString(
+                   QStringLiteral("HH:mm:ss")),
+               QStringLiteral("calibration"), message, success ? 2 : 4});
+    statusBar()->showMessage(message, 6000);
+}
+
+void MainWindow::setCalibrationStatus(const QString &message,
+                                      const QString &color)
+{
+    if (!m_calibrationStatusLabel)
+        return;
+    m_calibrationStatusLabel->setText(message);
+    m_calibrationStatusLabel->setStyleSheet(
+        QStringLiteral("color: %1;").arg(color));
 }
 
 void MainWindow::resetTrail()

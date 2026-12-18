@@ -90,4 +90,31 @@ if(SPATIAL_HAS_GRPC AND TARGET Qt6::Test)
 
     add_test(NAME spatial_client COMMAND tst_spatial_client)
     set_tests_properties(spatial_client PROPERTIES TIMEOUT 60)
+
+    qt_add_executable(tst_grpc_source
+        tst_grpc_source.cpp
+        ../src/grpc_source.cpp
+        ../src/grpc_source.h
+        ../src/rotation_integrator.cpp
+        ../src/rotation_integrator.h
+        ../src/telemetry.h
+    )
+
+    target_compile_definitions(tst_grpc_source PRIVATE
+        SPATIAL_MOCK_DAEMON="${SPATIAL_MOCK_DAEMON}"
+    )
+
+    target_include_directories(tst_grpc_source PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/../src"
+    )
+
+    target_link_libraries(tst_grpc_source PRIVATE
+        Qt6::Test
+        spatial_client
+    )
+
+    add_dependencies(tst_grpc_source spatial_mock_daemon)
+
+    add_test(NAME grpc_source COMMAND tst_grpc_source)
+    set_tests_properties(grpc_source PROPERTIES TIMEOUT 60)
 endif()

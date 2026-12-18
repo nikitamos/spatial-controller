@@ -17,12 +17,21 @@ find_package(Qt6 QUIET COMPONENTS Network Grpc Protobuf ProtobufWellKnownTypes)
 qt_standard_project_setup()
 
 set(SPATIAL_HAS_GRPC 0)
-if(TARGET Qt6::Network
-   AND TARGET Qt6::Grpc
-   AND TARGET Qt6::Protobuf
-   AND TARGET Qt6::ProtobufWellKnownTypes)
+if(NOT (TARGET Qt6::Network
+        AND TARGET Qt6::Grpc
+        AND TARGET Qt6::Protobuf
+        AND TARGET Qt6::ProtobufWellKnownTypes))
+    message(STATUS
+        "Qt Grpc/Protobuf not found: building the visualizer without the gRPC daemon transport")
+elseif(Qt6_VERSION VERSION_LESS 6.10)
+    message(STATUS
+        "Qt ${Qt6_VERSION} is too old for the gRPC daemon transport: "
+        "Qt >= 6.10 is required for unix-abstract sockets")
+else()
     set(SPATIAL_HAS_GRPC 1)
+endif()
 
+if(SPATIAL_HAS_GRPC)
     set(SPATIAL_CONTRACTS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../contracts")
 
     # Messages: daemon.qpb.h / daemon.qpb.cpp
@@ -64,9 +73,6 @@ if(TARGET Qt6::Network
         spatial_proto
         spatial_grpc
     )
-else()
-    message(STATUS
-        "Qt Grpc/Protobuf not found: building the visualizer without the gRPC daemon transport")
 endif()
 
 qt_add_executable(spatial-ui

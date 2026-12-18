@@ -32,6 +32,8 @@ public:
 
     [[nodiscard]] QString displayName() const override;
     [[nodiscard]] int expectedPeriodMs() const override { return 20; }
+    [[nodiscard]] bool supportsCalibration() const override { return true; }
+    bool calibrateOrientationModule() override;
 
 private:
     enum class Stream {
@@ -55,6 +57,7 @@ private:
     QString m_socketName;
     std::unique_ptr<SpatialClient> m_client;
     std::unique_ptr<QGrpcCallReply> m_lastLog;
+    std::unique_ptr<QGrpcCallReply> m_calibration;
     std::unique_ptr<QGrpcServerStream> m_positions;
     std::unique_ptr<QGrpcServerStream> m_rotations;
     std::unique_ptr<QGrpcServerStream> m_logs;

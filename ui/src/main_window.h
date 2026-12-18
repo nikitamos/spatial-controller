@@ -54,6 +54,8 @@ private slots:
     void onLogReceived(const LogLine &line);
     void onConnectionChanged(bool connected, const QString &detail);
     void onError(const QString &message);
+    void calibrateOrientation();
+    void onCalibrationFinished(bool success, const QString &message);
     void resetTrail();
     void refreshStatistics();
     void checkWatchdog();
@@ -74,6 +76,7 @@ private:
     void noteTelemetry();
     void resetHealthCard();
     void updateHealthCard(const PositionHealthSample &health);
+    void setCalibrationStatus(const QString &message, const QString &color);
 
     QString m_socketName;
 
@@ -81,6 +84,8 @@ private:
     QPushButton *m_connectButton = nullptr;
     QComboBox *m_sourceCombo = nullptr;
     QPushButton *m_logButton = nullptr;
+    QPushButton *m_calibrateButton = nullptr;
+    QLabel *m_calibrationStatusLabel = nullptr;
     QDockWidget *m_logDock = nullptr;
 
     DeviceView *m_view = nullptr;
@@ -127,4 +132,5 @@ private:
     bool m_watchdogArmed = false;
     bool m_stale = false;
     bool m_lost = false;
+    bool m_calibrating = false;
 };

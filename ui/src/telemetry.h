@@ -95,6 +95,13 @@ public:
     /// The UI uses it to scale its stale/lost watchdog (3x and 10x).
     [[nodiscard]] virtual int expectedPeriodMs() const { return 50; }
 
+    /// True when this transport can trigger on-device module calibration.
+    [[nodiscard]] virtual bool supportsCalibration() const { return false; }
+
+    /// Start orientation-module calibration. Returns false if the source is
+    /// not ready to issue the request.
+    virtual bool calibrateOrientationModule() { return false; }
+
 signals:
     void positionReceived(const PositionSample &sample);
     void rotationReceived(const RotationSample &sample);
@@ -105,4 +112,6 @@ signals:
     void logReceived(const LogLine &line);
     void connectionChanged(bool connected, const QString &detail);
     void errorOccurred(const QString &message);
+    /// Emitted when an on-device orientation calibration request completes.
+    void calibrationFinished(bool success, const QString &message);
 };

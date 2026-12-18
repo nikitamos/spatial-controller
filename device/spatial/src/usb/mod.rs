@@ -3,6 +3,8 @@ use core::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+pub mod reset;
+
 use docking::{
     constants::USB_POLL_MS,
     reports::{

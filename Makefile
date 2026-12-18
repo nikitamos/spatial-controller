@@ -26,6 +26,7 @@ device-attach: ## Attach probe-rs to the connected device
 	probe-rs attach device/target/thumbv7em-none-eabihf/debug/spatial --chip STM32F411CE
 
 HOST_ARGS ?= device/target/thumbv7em-none-eabihf/debug/spatial
+FIRMWARE_ELF ?= $(HOST_ARGS)
 
 host-run:
 	cargo run -p client -- $(HOST_ARGS)
@@ -41,13 +42,13 @@ UI_BUILD_TYPE ?= Debug
 # Abstract Unix socket name shared by the daemon, mock daemon, and UI.
 DAEMON_SOCKET ?= spatial-daemon
 
-.PHONY: daemon daemon-run mock-daemon host-test python-protos python-test ui-configure ui-build ui-run ui-hid ui-test test compile_commands
+.PHONY: daemon daemon-run mock-daemon host-test python-protos python-test ui-configure ui-build ui-run ui-hid ui-test test compile_commands dashboard
 
 daemon: ## Build the daemon
 	$(CARGO) build -p client
 
 daemon-run: ## Run the daemon
-	$(CARGO) run -p client --bin spatial-daemon -- $(DAEMON_SOCKET)
+	SPATIAL_FIRMWARE_ELF=$(FIRMWARE_ELF) $(CARGO) run -p client --bin spatial-daemon -- $(DAEMON_SOCKET)
 
 mock-daemon: ## Run the mock daemon
 	$(CARGO) run -p client --bin mock_daemon -- $(DAEMON_SOCKET)
@@ -95,3 +96,10 @@ hid-descriptor: ## Rebuild HID descriptor for the device
 help: ## Show this help message
 	@grep -hE '^[a-zA-Z0-9_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
 		awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-18s\033[0m %s\n", $$1, $$2}'
+
+dashboard: ## Runs monitor of magnetic field and rotating cube demo
+	cd blender && \
+	$(UV) run --with matplotlib scripts/plot_field.py &
+	cd blender && \
+	$(UV) run --with matplotlib --with numpy scripts/demo_2dof.py & \
+	wait

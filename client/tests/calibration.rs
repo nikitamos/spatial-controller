@@ -10,10 +10,10 @@ use std::{
 };
 
 use client::{
-    ControllerEventSource, FaultEvent, FaultRegistry, daemon,
+    ControllerEventSource, FaultEvent, FaultRegistry, LogRegistry, daemon,
     grpc::contracts::{
-        CalibrationProfile, CalibrationStatus, ModuleId, PositionHealth, PositionSystemState,
-        spatial_controller_daemon_server::SpatialControllerDaemon,
+        CalibrationProfile, CalibrationStatus, LogEntry, ModuleId, PositionHealth,
+        PositionSystemState, spatial_controller_daemon_server::SpatialControllerDaemon,
     },
     profile,
     service::{DaemonState, SpatialService},
@@ -54,7 +54,7 @@ struct TestController {
     faults: FaultRegistry,
     rotation: broadcast::Sender<Rotation>,
     position: broadcast::Sender<docking::reports::nav::Position>,
-    log: broadcast::Sender<()>,
+    logs: LogRegistry,
     measurements: broadcast::Sender<docking::reports::nav::RawRotationMeasurements>,
     calibration: broadcast::Sender<CalibrationFinished>,
     profile: broadcast::Sender<Profile>,
@@ -77,7 +77,7 @@ impl Default for TestController {
             faults: FaultRegistry::default(),
             rotation: broadcast::Sender::new(1),
             position: broadcast::Sender::new(1),
-            log: broadcast::Sender::new(1),
+            logs: LogRegistry::default(),
             measurements: broadcast::Sender::new(1),
             calibration: broadcast::Sender::new(4),
             profile: broadcast::Sender::new(4),
@@ -103,8 +103,11 @@ impl ControllerEventSource for TestController {
     fn subscribe_position(&self) -> broadcast::Receiver<docking::reports::nav::Position> {
         self.position.subscribe()
     }
-    fn subscribe_logs(&self) -> broadcast::Receiver<()> {
-        self.log.subscribe()
+    fn subscribe_logs(&self) -> broadcast::Receiver<LogEntry> {
+        self.logs.subscribe()
+    }
+    fn last_log(&self) -> LogEntry {
+        self.logs.last()
     }
     fn subscribe_rotation_measurements(
         &self,

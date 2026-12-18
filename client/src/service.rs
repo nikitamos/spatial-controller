@@ -7,10 +7,10 @@
 use std::{
     path::PathBuf,
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 use docking::reports::{
@@ -39,8 +39,6 @@ use crate::{
     },
 };
 
-const LOG_ORIGIN: &str = "host-daemon";
-
 /// How long the daemon waits for the device to finish a calibration.
 const CALIBRATION_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -53,8 +51,6 @@ type ResponseStream<T> =
 /// Shared state for the daemon service.
 #[derive(Clone)]
 pub struct DaemonState {
-    last_log: Arc<Mutex<LogEntry>>,
-    logs: broadcast::Sender<LogEntry>,
     calibration_busy: Arc<AtomicBool>,
     /// Overrides `~/.config/spatial-controller/calibration.pb` (used by tests).
     profile_path: Option<Arc<PathBuf>>,
@@ -63,18 +59,7 @@ pub struct DaemonState {
 
 impl Default for DaemonState {
     fn default() -> Self {
-        let last_log = LogEntry {
-            content: "spatial daemon started".to_owned(),
-            origin: LOG_ORIGIN.to_owned(),
-            severity: LogSeverity::Info as i32,
-            timestamp: now_timestamp(),
-        };
-        let (logs, _) = broadcast::channel(64);
-        let _ = logs.send(last_log.clone());
-
         Self {
-            last_log: Arc::new(Mutex::new(last_log)),
-            logs,
             calibration_busy: Arc::new(AtomicBool::new(false)),
             profile_path: None,
             calibration_timeout: CALIBRATION_TIMEOUT,
@@ -111,36 +96,6 @@ impl DaemonState {
     pub fn with_calibration_timeout(mut self, timeout: Duration) -> Self {
         self.calibration_timeout = timeout;
         self
-    }
-
-    /// Return the most recent log entry.
-    pub fn last_log(&self) -> LogEntry {
-        self.last_log
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
-    }
-
-    /// Subscribe to the live daemon log stream.
-    pub fn subscribe_logs(&self) -> broadcast::Receiver<LogEntry> {
-        self.logs.subscribe()
-    }
-
-    /// Publish a daemon log entry to `WatchLogs` subscribers and update
-    /// `LastLog`.
-    pub fn publish_log(&self, severity: LogSeverity, content: impl Into<String>) {
-        let entry = LogEntry {
-            content: content.into(),
-            origin: LOG_ORIGIN.to_owned(),
-            severity: severity as i32,
-            timestamp: now_timestamp(),
-        };
-        *self
-            .last_log
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = entry.clone();
-        // No subscribers is not an error.
-        let _ = self.logs.send(entry);
     }
 
     /// Store or replace the persisted calibration profile.
@@ -241,6 +196,16 @@ impl<C: ControllerEventSource + Clone> SpatialService<C> {
         &self.state
     }
 
+    /// Publish a daemon-generated entry to the shared log registry.
+    fn publish_log(&self, severity: LogSeverity, content: impl Into<String>) {
+        self.controller.publish_log(LogEntry {
+            content: content.into(),
+            origin: crate::DAEMON_LOG_ORIGIN.to_owned(),
+            severity: severity as i32,
+            timestamp: crate::now_timestamp(),
+        });
+    }
+
     /// Read the device's current calibration profile over the HID channel.
     async fn download_calibration_profile_from_device(&self) -> Result<CalibrationProfile, Status> {
         // Subscribe before asking the device so a fast response cannot race
@@ -289,7 +254,7 @@ impl<C: ControllerEventSource + Clone> SpatialService<C> {
             Ok(profile) => {
                 if let Err(error) = self.state.store_calibration_profile(&profile) {
                     tracing::error!(error = %error, "failed to store calibration profile");
-                    self.state.publish_log(
+                    self.publish_log(
                         LogSeverity::Error,
                         format!("failed to store calibration profile: {error}"),
                     );
@@ -301,7 +266,7 @@ impl<C: ControllerEventSource + Clone> SpatialService<C> {
                     detail = %status.message(),
                     "failed to download calibration profile after calibration"
                 );
-                self.state.publish_log(
+                self.publish_log(
                     LogSeverity::Warning,
                     format!(
                         "failed to download calibration profile: {}",
@@ -330,7 +295,7 @@ impl<C: ControllerEventSource + Clone> SpatialService<C> {
             calibration::Module::Position => self.controller.request_shift_calibration(),
         };
         if let Err(error) = request {
-            self.state.publish_log(
+            self.publish_log(
                 LogSeverity::Error,
                 format!("cannot request calibration: {error}"),
             );
@@ -343,7 +308,7 @@ impl<C: ControllerEventSource + Clone> SpatialService<C> {
             calibration::Module::Rotation => "orientation",
             calibration::Module::Position => "shift",
         };
-        self.state.publish_log(
+        self.publish_log(
             LogSeverity::Info,
             format!("{module_name} calibration started"),
         );
@@ -413,13 +378,13 @@ impl<C: ControllerEventSource + Clone> SpatialService<C> {
             } else {
                 "failed"
             };
-            self.state.publish_log(
+            self.publish_log(
                 LogSeverity::Info,
                 format!("{module_name} calibration finished: {status}"),
             );
             self.download_and_store_calibration_profile().await;
         } else if let Err(status) = &result {
-            self.state.publish_log(
+            self.publish_log(
                 LogSeverity::Warning,
                 format!(
                     "{module_name} calibration did not finish: {}",
@@ -444,30 +409,20 @@ impl<C: ControllerEventSource + Clone> SpatialControllerDaemon for SpatialServic
         let min_severity = LogSeverity::try_from(request.into_inner().min_severity)
             .map_err(|_| Status::invalid_argument("unknown log severity"))?;
 
-        let live = self.state.subscribe_logs();
-        let head = self.state.last_log();
-        let head = (LogSeverity::try_from(head.severity)
-            .ok()
-            .is_some_and(|severity| severity >= min_severity))
-        .then(|| Ok::<_, Status>(head));
-        let tail = BroadcastStream::new(live).filter_map(move |item| match item {
+        let live = self.controller.subscribe_logs();
+        let stream = Self::wrap_receiver(live).filter_map(move |item| match item {
             Ok(entry) => LogSeverity::try_from(entry.severity)
                 .ok()
                 .filter(|severity| *severity >= min_severity)
                 .map(|_| Ok(entry)),
-            Err(BroadcastStreamRecvError::Lagged(count)) => {
-                tracing::warn!(count, "some log entries were lost");
-                None
-            }
+            Err(status) => Some(Err(status)),
         });
 
-        Ok(Response::new(Box::new(
-            tokio_stream::iter(head).chain(tail),
-        )))
+        Ok(Response::new(Box::new(stream)))
     }
 
     async fn last_log(&self, _request: Request<()>) -> Result<Response<LogEntry>, Status> {
-        Ok(Response::new(self.state.last_log()))
+        Ok(Response::new(self.controller.last_log()))
     }
 
     type RawRotationsStream = ResponseStream<RawRotation>;
@@ -609,7 +564,7 @@ impl<C: ControllerEventSource + Clone> SpatialControllerDaemon for SpatialServic
             .map_err(|error| {
                 Status::unavailable(format!("cannot upload calibration profile: {error}"))
             })?;
-        self.state.publish_log(
+        self.publish_log(
             LogSeverity::Info,
             format!(
                 "calibration profile uploaded (shift_valid={})",
@@ -673,13 +628,4 @@ pub async fn serve(
         .serve_with_incoming(incoming)
         .await
         .map_err(std::io::Error::other)
-}
-
-fn now_timestamp() -> String {
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis())
-        .unwrap_or(0);
-
-    format!("t={millis}ms")
 }

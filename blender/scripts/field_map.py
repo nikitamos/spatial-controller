@@ -469,8 +469,27 @@ def cmd_sweep(args: argparse.Namespace) -> int:
     data = load_map(path) if path.exists() else _new_file()
     sensors = ALL_SENSORS
     axis = args.axis
+    fixed_pitch = args.pitch if axis == "roll" else 0.0
+    arc_start = args.arc_start
+    arc_end = args.arc_end
+    is_arc = arc_start is not None and arc_end is not None
+    if is_arc:
+        if axis != "roll":
+            print("warning: --arc-start/--arc-end only meaningful with --axis roll")
+        arc_span = (arc_end - arc_start) % 360.0
+        if arc_span == 0:
+            arc_span = 360.0
+        if args.bins == 120:  # user didn't override — auto-scale
+            args.bins = max(2, int(round(120 * arc_span / 360)))
+            print(f"  auto --bins {args.bins} (arc_span={arc_span:g}°)")
+    else:
+        arc_span = 360.0
 
-    print(f"sweep: yaw={args.yaw:g} deg, axis={axis}, bins={args.bins}")
+    if axis == "roll":
+        print(f"sweep: yaw={args.yaw:g}, pitch={fixed_pitch:g} (fixed), "
+              f"axis={axis}, bins={args.bins}")
+    else:
+        print(f"sweep: yaw={args.yaw:g} deg, axis={axis}, bins={args.bins}")
     print(f"   file={path}, {len(data['poses'])} existing poses")
     existing = _available_sensors(data["poses"])
     if data["poses"] and set(existing) != set(ALL_SENSORS):
@@ -561,8 +580,12 @@ def cmd_sweep(args: argparse.Namespace) -> int:
             )
 
             # ---- Phase 2: sweep ----
-            print(f"\n>>> GO!  rotate the ball ~360 deg around {axis}  <<<")
-            print("    pauses to re-grip are OK. Ctrl-C when done.")
+            if is_arc:
+                print(f"\n>>> GO!  rotate roll from {arc_start:g}° to {arc_end:g}°  <<<")
+                print("    pause OK within arc. Ctrl-C when you reach the end.")
+            else:
+                print(f"\n>>> GO!  rotate the ball ~360 deg around {axis}  <<<")
+                print("    pauses to re-grip are OK. Ctrl-C when done.")
 
             sweep_samples: list[tuple[int, SensorFields]] = []
             max_dist = 0.0
@@ -671,7 +694,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
                 f"(max dist: {max_dist:.1f} sigma, ratio {ratio:.2f})"
             )
 
-            if ratio > 0.4:
+            if ratio > 0.4 and not is_arc:
                 print(
                     f"warning: end field is {ratio * 100:.0f}% of max deviation "
                     "from start. The sweep may not have completed a full 360 "
@@ -697,6 +720,8 @@ def cmd_sweep(args: argparse.Namespace) -> int:
                 f"{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')}"
                 f"_yaw{args.yaw:g}_{axis}"
             )
+            if is_arc:
+                sweep_id += f"_arc{arc_start:g}_{arc_end:g}"
 
             empty_bins = 0
             sample_counts: list[int] = []
@@ -707,7 +732,15 @@ def cmd_sweep(args: argparse.Namespace) -> int:
                 if not samples_in_bin:
                     empty_bins += 1
                     continue
-                pitch_deg = (i + 0.5) * 360.0 / n_bins
+                if axis == "pitch":
+                    pitch_deg = (i + 0.5) * 360.0 / n_bins
+                    roll_deg = 0.0
+                else:
+                    pitch_deg = fixed_pitch
+                    if is_arc:
+                        roll_deg = (arc_start + (i + 0.5) * arc_span / n_bins) % 360.0
+                    else:
+                        roll_deg = (i + 0.5) * 360.0 / n_bins
                 means = {
                     name: _mean([f[name] for f in samples_in_bin])
                     for name in sensors
@@ -720,7 +753,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
                     "index": pose_index,
                     "yaw_deg": float(args.yaw),
                     "pitch_deg": pitch_deg,
-                    "roll_deg": 0.0,
+                    "roll_deg": roll_deg,
                     "n": len(samples_in_bin),
                     "source": "sweep",
                     "sweep_id": sweep_id,
@@ -752,6 +785,9 @@ def cmd_sweep(args: argparse.Namespace) -> int:
                 "yaw_deg": float(args.yaw),
                 "axis": axis,
                 "bins": n_bins,
+                "pitch_fixed_deg": fixed_pitch if axis == "roll" else None,
+                "arc_start_deg": arc_start if is_arc else None,
+                "arc_end_deg": arc_end if is_arc else None,
                 "poses_written": len(new_poses),
                 "empty_bins": empty_bins,
                 "stop_reason": stop_reason,
@@ -804,6 +840,285 @@ def cmd_sweep(args: argparse.Namespace) -> int:
             if cancel is not None:
                 cancel()
 
+def cmd_roll_sample(args: argparse.Namespace) -> int:
+    """Record 4 roll samples at each (yaw, pitch) grid point.
+
+    For each (yaw, pitch) in --yaws × --pitches, user places the ball
+    at roll ∈ --rolls (default 0/90/180/270). Each pose is stored with
+    source="roll_sample" and roll_id="roll_y{yaw}_p{pitch}".
+
+    After recording 4 rolls at a grid point, prints "distinguishability"
+    (min pairwise distance between the 4 field vectors, in sigma). If
+    < 10σ, roll is likely undetectable at this (yaw, pitch) — warning.
+    """
+    path = Path(args.file)
+    data = load_map(path) if path.exists() else _new_file()
+    sensors = ALL_SENSORS
+
+    yaws = [float(x) for x in args.yaws.split(",")]
+    pitches = [float(x) for x in args.pitches.split(",")]
+    rolls = [float(x) for x in args.rolls.split(",")]
+
+    with SpatialClient(args.socket) as client:
+        client.wait_ready()
+        for yaw in yaws:
+            for pitch in pitches:
+                roll_id = f"roll_y{yaw:g}_p{pitch:g}"
+                existing = [p for p in data["poses"] if p.get("roll_id") == roll_id]
+
+                print(f"\n=== {roll_id} ===")
+                if existing and not args.force:
+                    print(f"  {len(existing)} samples exist; use --force to overwrite")
+                    continue
+                if existing:
+                    data["poses"] = [p for p in data["poses"] if p.get("roll_id") != roll_id]
+                    print(f"  removed {len(existing)} existing")
+
+                recorded: list[dict] = []
+                for roll in rolls:
+                    print(f"\n  place ball: yaw={yaw:g}, pitch={pitch:g}, roll={roll:g}")
+                    input("  press Enter when ready... ")
+                    print(f"  recording {args.samples} samples...")
+                    try:
+                        means, stds, n, rate = collect(client, args.samples, args.settle)
+                    except KeyboardInterrupt:
+                        print("  skip")
+                        continue
+
+                    pose = {
+                        "index": len(data["poses"]) + 1,
+                        "yaw_deg": yaw,
+                        "pitch_deg": pitch,
+                        "roll_deg": roll,
+                        "n": n,
+                        "rate_hz": round(rate, 2),
+                        "source": "roll_sample",
+                        "roll_id": roll_id,
+                        "sensors": {
+                            name: {
+                                "mean_mt": [round(c, 6) for c in means[name]],
+                                "std_mt": [round(c, 6) for c in stds[name]],
+                                "norm_mt": round(_norm(means[name]), 6),
+                            }
+                            for name in sensors
+                        },
+                        "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                    }
+                    pose["mean_mt"] = pose["sensors"]["mlx"]["mean_mt"]
+                    pose["std_mt"] = pose["sensors"]["mlx"]["std_mt"]
+                    pose["norm_mt"] = pose["sensors"]["mlx"]["norm_mt"]
+
+                    data["poses"].append(pose)
+                    recorded.append(pose)
+                    save_map(path, data)
+                    print(f"  saved: roll={roll:g}")
+
+                # Distinguishability check
+                if len(recorded) >= 2:
+                    sigma = _sensor_noise(recorded + data["poses"][:100], sensors)
+                    min_pair = float("inf")
+                    for i, a in enumerate(recorded):
+                        for b in recorded[i + 1:]:
+                            d = _weighted_distance(
+                                _pose_means(a), _pose_means(b), sensors, sigma
+                            )
+                            min_pair = min(min_pair, d)
+                    print(f"\n  distinguishability: min pairwise = {min_pair:.1f} σ")
+                    if min_pair < 10.0:
+                        print("  warning: roll is barely detectable here — skip this (yaw, pitch) or accept noisy roll")
+    return 0
+
+
+def cmd_anchor(args: argparse.Namespace) -> int:
+    """Record 4 pitch anchors (0/90/180/270) per yaw for recalibration.
+
+    For each yaw, user places the ball at the 4 known physical pitches
+    (using the visible equator / pencil meridian), the script records,
+    and stores poses with ``source: "anchor"``. Used later by
+    ``fix_pitch`` to rescale ``pitch_deg`` labels of the sweep bins.
+    """
+    path = Path(args.file)
+    data = load_map(path) if path.exists() else _new_file()
+    pitch_angles = [0.0, 90.0, 180.0, 270.0]
+
+    with SpatialClient(args.socket) as client:
+        client.wait_ready()
+        while True:
+            print("\n=== anchor recording ===")
+            yaw = _ask_float("  yaw (deg, empty to finish): ")
+            if yaw is None:
+                break
+
+            anchor_id = f"anchors_yaw{yaw:g}"
+            existing = [
+                p for p in data["poses"]
+                if p.get("source") == "anchor" and p.get("sweep_id") == anchor_id
+            ]
+            if existing:
+                print(f"  {len(existing)} anchors already exist for yaw={yaw:g}")
+                if input("  re-record? (y/n): ").strip().lower() != "y":
+                    continue
+
+            for pitch in pitch_angles:
+                print(f"\n  place ball at yaw={yaw:g}, pitch={pitch:g}, roll=0")
+                print("  (align equator for pitch=0, pencil meridian for 90/270)")
+                input("  press Enter when ready... ")
+                print(f"  recording {args.samples} samples...")
+                try:
+                    means, stds, n, rate = collect(client, args.samples, args.settle)
+                except KeyboardInterrupt:
+                    print("  anchor skipped")
+                    continue
+
+                pose = {
+                    "index": len(data["poses"]) + 1,
+                    "yaw_deg": yaw,
+                    "pitch_deg": pitch,
+                    "roll_deg": 0.0,
+                    "n": n,
+                    "rate_hz": round(rate, 2),
+                    "source": "anchor",
+                    "sweep_id": anchor_id,
+                    "sensors": {
+                        name: {
+                            "mean_mt": [round(c, 6) for c in means[name]],
+                            "std_mt": [round(c, 6) for c in stds[name]],
+                            "norm_mt": round(_norm(means[name]), 6),
+                        }
+                        for name in ALL_SENSORS
+                    },
+                    "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                }
+                pose["mean_mt"] = pose["sensors"]["mlx"]["mean_mt"]
+                pose["std_mt"] = pose["sensors"]["mlx"]["std_mt"]
+                pose["norm_mt"] = pose["sensors"]["mlx"]["norm_mt"]
+
+                data["poses"].append(pose)
+                save_map(path, data)
+                print(
+                    f"  saved: tle={_fmt(means['tle'])} "
+                    f"mlx={_fmt(means['mlx'])}"
+                )
+
+            print(f"\n  yaw={yaw:g} done ({len(pitch_angles)} anchors)")
+    return 0
+
+def cmd_fix_pitch(args: argparse.Namespace) -> int:
+    """Rescale sweep ``pitch_deg`` labels using anchors.
+
+    For each yaw that has both a sweep row and 4 anchors (0/90/180/270),
+    each anchor is matched to the sweep bin with the closest field.
+    Then every sweep bin gets a new ``pitch_deg`` = linear interpolation
+    between anchor true angles based on bin index.
+    """
+    path = Path(args.file)
+    data = load_map(path)
+    sensors = _resolve_sensors(args.sensors, data["poses"])
+    sigma = _sensor_noise(data["poses"], sensors)
+
+    sweeps_by_yaw: dict[float, list[dict]] = {}
+    for p in data["poses"]:
+        if p.get("source") == "sweep":
+            sweeps_by_yaw.setdefault(round(p["yaw_deg"], 2), []).append(p)
+
+    anchors_by_yaw: dict[float, list[dict]] = {}
+    for p in data["poses"]:
+        if p.get("source") == "anchor":
+            anchors_by_yaw.setdefault(round(p["yaw_deg"], 2), []).append(p)
+
+    shared = sorted(set(sweeps_by_yaw) & set(anchors_by_yaw))
+    print(f"recalibrating {len(shared)} yaw groups")
+
+    total_changes = 0
+    for yaw in shared:
+        sweep = sorted(sweeps_by_yaw[yaw], key=lambda p: p["pitch_deg"])
+        anchors = sorted(anchors_by_yaw[yaw], key=lambda p: p["pitch_deg"])
+        N = len(sweep)
+
+        if len(anchors) != 4:
+            print(f"  yaw={yaw:g}: need 4 anchors, got {len(anchors)}, skip")
+            continue
+
+        anchor_to_bin: dict[float, int] = {}
+        for anc in anchors:
+            anc_field = _pose_means(anc)
+            best_d = float("inf")
+            best_i = -1
+            for i, sp in enumerate(sweep):
+                d = _weighted_distance(anc_field, _pose_means(sp), sensors, sigma)
+                if d < best_d:
+                    best_d = d
+                    best_i = i
+            anchor_to_bin[anc["pitch_deg"]] = best_i
+            print(
+                f"  yaw={yaw:g}: anchor {anc['pitch_deg']:g} -> bin {best_i} "
+                f"(old label {sweep[best_i]['pitch_deg']:.1f}, d={best_d:.2f})"
+            )
+
+        b0 = anchor_to_bin.get(0.0, -1)
+        b90 = anchor_to_bin.get(90.0, -1)
+        b180 = anchor_to_bin.get(180.0, -1)
+        b270 = anchor_to_bin.get(270.0, -1)
+
+        if min(b90, b180, b270) < 0:
+            print(f"  yaw={yaw:g}: missing anchors 90/180/270, skip")
+            continue
+        if not (b90 < b180 < b270):
+            print(
+                f"  yaw={yaw:g}: non-monotonic 90/180/270 "
+                f"({b90}, {b180}, {b270}), skip"
+            )
+            continue
+
+        # Build anchor sequence. Anchor-0 near start or near end?
+        if b0 == -1 or b90 <= b0 <= b270:
+            # no anchor-0 or weird; use boundaries
+            seq = [
+                (0, 0.0),
+                (b90, 90.0),
+                (b180, 180.0),
+                (b270, 270.0),
+                (N - 1, 360.0),
+            ]
+        elif b0 < b90:
+            seq = [
+                (b0, 0.0),
+                (b90, 90.0),
+                (b180, 180.0),
+                (b270, 270.0),
+                (N - 1, 360.0),
+            ]
+        else:  # b0 > b270 → anchor-0 is near the end (=360)
+            seq = [
+                (0, 0.0),
+                (b90, 90.0),
+                (b180, 180.0),
+                (b270, 270.0),
+                (b0, 360.0),
+            ]
+
+        for bin_i, sp in enumerate(sweep):
+            true_angle = None
+            for j in range(len(seq) - 1):
+                bi, ai = seq[j]
+                bj, aj = seq[j + 1]
+                if bi <= bin_i <= bj:
+                    true_angle = ai if bj == bi else ai + (aj - ai) * (bin_i - bi) / (bj - bi)
+                    break
+            if true_angle is None:
+                true_angle = 0.0 if bin_i < seq[0][0] else 360.0
+            old = sp["pitch_deg"]
+            sp["pitch_deg"] = round(true_angle, 2)
+            if abs(true_angle - old) > 0.01:
+                total_changes += 1
+
+    if total_changes == 0:
+        print("no changes made")
+        return 0
+    save_map(path, data)
+    print(f"\nrescaled {total_changes} pitch labels")
+    print("run `evaluate` again to see the effect")
+    return 0
 
 # ===== evaluation =====
 
@@ -1010,13 +1325,31 @@ def _build_parser() -> argparse.ArgumentParser:
         "--yaw",
         type=float,
         required=True,
-        help="yaw angle for this sweep, degrees",
+        help="fixed yaw for this sweep, degrees",
     )
     sweep.add_argument(
         "--axis",
-        choices=("pitch",),
+        choices=("pitch", "roll"),
         default="pitch",
-        help="axis to sweep (default: pitch; roll sweeps are not supported yet)",
+        help="axis to sweep around (default: pitch)",
+    )
+    sweep.add_argument(
+        "--pitch",
+        type=float,
+        default=0.0,
+        help="fixed pitch when --axis roll (default: 0)",
+    )
+    sweep.add_argument(
+        "--arc-start",
+        type=float,
+        default=None,
+        help="arc mode: roll start angle, degrees (use with --arc-end)",
+    )
+    sweep.add_argument(
+        "--arc-end",
+        type=float,
+        default=None,
+        help="arc mode: roll end angle, degrees (use with --arc-start)",
     )
     sweep.add_argument(
         "--bins",
@@ -1051,6 +1384,49 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_sensors(predict)
     _add_socket(predict)
     predict.set_defaults(func=cmd_predict)
+
+    anchor = sub.add_parser(
+        "anchor", help="record 4 pitch anchors (0/90/180/270) per yaw"
+    )
+    anchor.add_argument("file", nargs="?", default=DEFAULT_FILE)
+    anchor.add_argument("--samples", type=int, default=200)
+    anchor.add_argument("--settle", type=float, default=1.0)
+    _add_socket(anchor)
+    anchor.set_defaults(func=cmd_anchor)
+
+    fix_pitch = sub.add_parser(
+        "fix_pitch", help="rescale sweep pitch labels using anchors"
+    )
+    fix_pitch.add_argument("file", nargs="?", default=DEFAULT_FILE)
+    _add_sensors(fix_pitch)
+    fix_pitch.set_defaults(func=cmd_fix_pitch)
+
+    roll_sample = sub.add_parser(
+        "roll_sample", help="record 4 roll samples per (yaw, pitch) grid point"
+    )
+    roll_sample.add_argument("file", nargs="?", default=DEFAULT_FILE)
+    roll_sample.add_argument(
+        "--yaws",
+        default="0,40,80,120,160,200,240,280,320",
+        help="comma-separated yaw grid (default: every 40 deg)",
+    )
+    roll_sample.add_argument(
+        "--pitches",
+        default="0,90,180,270",
+        help="comma-separated pitch grid (default: 0/90/180/270)",
+    )
+    roll_sample.add_argument(
+        "--rolls",
+        default="0,90,180,270",
+        help="comma-separated roll values to sample (default: 0/90/180/270)",
+    )
+    roll_sample.add_argument("--samples", type=int, default=200)
+    roll_sample.add_argument("--settle", type=float, default=1.0)
+    roll_sample.add_argument(
+        "--force", action="store_true", help="overwrite existing roll samples"
+    )
+    _add_socket(roll_sample)
+    roll_sample.set_defaults(func=cmd_roll_sample)
 
     return parser
 

@@ -16,6 +16,11 @@ dev = [
     "grpcio-tools>=1.86.0",
     "pytest>=8.0",
 ]
+orient = [
+    "matplotlib>=3.11.2",
+    "numpy>=2.4.6",
+    "scipy>=1.17.1",
+]
 
 [build-system]
 requires = ["hatchling"]

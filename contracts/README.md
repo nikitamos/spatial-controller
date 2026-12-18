@@ -9,7 +9,7 @@ The daemon serves it over an abstract Unix domain socket (see the top-level
 
 | RPC | Kind | Purpose |
 | --- | --- | --- |
-| `WatchLogs(LogFilter)` | server stream | Daemon log entries, filtered by minimum severity. |
+| `WatchLogs(LogFilter)` | server stream | Daemon and device log entries, filtered by minimum severity. |
 | `LastLog(Empty)` | unary | The most recent log entry. |
 | `RawRotations(Empty)` | server stream | Relative Euler-degree increments (`raw_x/y/z`) and absolute orientation quaternion (`quat`). |
 | `RotationMagneticField(Empty)` | server stream | TLE493D and MLX90393 flux densities in mT, with a device timestamp. |
@@ -22,6 +22,42 @@ The daemon serves it over an abstract Unix domain socket (see the top-level
 | `UploadCalibrationProfile(CalibrationProfile)` | unary | Store the profile on the host and upload it to the device. |
 | `DownloadCalibrationProfile(Empty)` | unary | Read the device's current calibration profile. |
 | `ResetDevice(Empty)` | unary | Ask the device to reset. |
+
+## Logs
+
+The daemon publishes both its own startup entry (origin `host-daemon`, content
+`spatial daemon started`) and logs collected from the device (origin `device`).
+Device firmware built with the `usb-logging` feature (`make device-build-usb`)
+sends `defmt` frames over a USB CDC-ACM serial interface. The daemon spawns a
+background collector (`client/src/logs.rs`) that reads that serial port and
+decodes each frame using the `.defmt` table embedded in the firmware ELF.
+
+Each decoded frame becomes a `LogEntry`:
+
+- `content` is `file:line: message` when debug locations are available and the
+  plain message otherwise;
+- `severity` maps the `defmt` level to `LOG_SEVERITY_*`
+  (`TRACE`, `DEBUG`, `INFO`, `WARNING`, `ERROR`); frames without a level
+  default to `INFO`;
+- `timestamp` is the host arrival time formatted as `t=<unix_millis>ms`.
+
+`WatchLogs` validates `min_severity` (unknown values fail with
+`INVALID_ARGUMENT`) and streams new entries whose `severity` is at least
+`min_severity`. `LastLog` returns the most recently published entry, whether or
+not anyone is subscribed to `WatchLogs`.
+
+The collector is configured through environment variables:
+
+| Variable | Meaning |
+| --- | --- |
+| `SPATIAL_FIRMWARE_ELF` | Firmware ELF with `.defmt` metadata. Defaults to `device/target/thumbv7em-none-eabihf/debug/spatial`, the debug firmware path built by the `Makefile`. |
+| `SPATIAL_LOG_PORT` | Serial port to read, e.g. `/dev/ttyACM0`. When unset, the collector auto-detects the device by USB VID/PID (`0xC0DE:0xCAFE`) and falls back to the first USB serial port. |
+| `SPATIAL_LOG_BAUD` | Serial baud rate; defaults to `115200`. |
+
+If the ELF cannot be read or lacks `.defmt` data, the daemon logs a warning and
+continues without device logs. If the serial port is absent or the device
+disconnects, the collector retries in the background without blocking the other
+RPCs and reconnects when the device returns.
 
 ## Faults
 

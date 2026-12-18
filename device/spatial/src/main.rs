@@ -78,17 +78,19 @@ async fn main(spawner: Spawner) {
     let i2c = I2c::new_blocking(p.I2C1, p.PB6, p.PB7, i2c_cfg);
     // SAFETY: this function is called only here, exactly once
     let tle = unsafe { init_tle(i2c) };
+    if let Err(error) = &tle {
+        defmt::error!("failed to initialize TLE493D: {}", Display2Format(error));
+    }
 
     // ===== MLX90393 on I2C2 (PB10 = SCL, PB9 = SDA) =====
-    let orientation_sensors = tle.and_then(move |tle| {
-        let mut cfg = i2c::Config::default();
-        cfg.frequency = Hertz::khz(100);
-        cfg.scl_pullup = false;
-        cfg.sda_pullup = false;
-        let i2c = I2c::new_blocking(p.I2C2, p.PB10, p.PB9, cfg);
-        let mlx = init_mlx(i2c)?;
-        Ok((tle, mlx))
-    });
+    let mut mlx_cfg = i2c::Config::default();
+    mlx_cfg.frequency = Hertz::khz(100);
+    mlx_cfg.scl_pullup = false;
+    mlx_cfg.sda_pullup = false;
+    let mlx_i2c = I2c::new_blocking(p.I2C2, p.PB10, p.PB9, mlx_cfg);
+    // The orientation module configures and retries the MLX90393 itself, so a
+    // missing or misbehaving magnetometer can recover without rebooting.
+    let mlx = create_mlx(mlx_i2c);
 
     // ===== USB setup =====
 
@@ -131,7 +133,7 @@ async fn main(spawner: Spawner) {
     // free PB0 pin (also on EXTI line 0).
     let button = ExtiInput::new(p.PB0, p.EXTI0, embassy_stm32::gpio::Pull::Up, Irqs);
 
-    let modules = create_modules(&mut usb_builder, orientation_sensors, button, adc, hall);
+    let modules = create_modules(&mut usb_builder, tle.ok(), mlx, button, adc, hall);
 
     let mut dev = usb_builder.build();
     debug!("buffer usage: {}", dev.buffer_usage());
@@ -157,8 +159,8 @@ unsafe fn init_tle(i2c: EmbassyI2c) -> spatial::Result<Tlx493d<'static, EmbassyI
     }
 }
 
-fn init_mlx(i2c: EmbassyI2c) -> spatial::Result<MlxSensor<EmbassyI2c>> {
-    let mut mlx = mlx90393::MLX90393::new(
+fn create_mlx(i2c: EmbassyI2c) -> MlxSensor<EmbassyI2c> {
+    mlx90393::MLX90393::new(
         i2c,
         mlx90393::constants::DeviceAddress::A1_1_A0_0,
         Delay,
@@ -167,21 +169,13 @@ fn init_mlx(i2c: EmbassyI2c) -> spatial::Result<MlxSensor<EmbassyI2c>> {
         true,
         true,
         None::<Input<'static>>,
-    );
-    mlx.init_device()?;
-    mlx.set_gain(0)?;
-    mlx.set_resolution(1, 1, 1)?;
-    mlx.set_over_sampling(2)?;
-    mlx.set_digital_filter(3)?;
-    Ok(mlx)
+    )
 }
 
 fn create_modules(
     usb_builder: &mut Builder<'static, Driver>,
-    orientation_sensors: spatial::Result<(
-        Tlx493d<'static, EmbassyI2c>,
-        spatial::orientation::MlxSensor<EmbassyI2c>,
-    )>,
+    tle: Option<Tlx493d<'static, EmbassyI2c>>,
+    mlx: spatial::orientation::MlxSensor<EmbassyI2c>,
     btn: ExtiInput<'static, Async>,
     adc: Adc<'static, peripherals::ADC1>,
     hall: [AnyAdcChannel<'static, peripherals::ADC1>; 5],
@@ -193,15 +187,11 @@ fn create_modules(
     );
 
     let sink = hid_module.comm();
-    let orientation_config =
-        orientation_sensors.map(|(tle, mlx)| OrientationModuleConfig::new(sink, tle, mlx, btn));
-    if let Err(ref e) = orientation_config {
-        defmt::error!("failed to initialize orientation module: {}", Display2Format(e));
-    }
+    let orientation_config = Some(OrientationModuleConfig::new(sink, tle, mlx, btn));
 
     init_module!(
         hid_module,;
-        Option<OrientationModule<EmbassyI2c, EmbassyI2c>> : orientation_config.ok(),
+        Option<OrientationModule<EmbassyI2c, EmbassyI2c>> : orientation_config,
         ShiftModule : ShiftModuleConfig::new(sink, adc, hall),
         StatusModule<'static, Driver> : StatusModuleBuilder::new(usb_builder, sink),
     )

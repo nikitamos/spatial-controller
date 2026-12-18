@@ -2,10 +2,10 @@
 //! the gRPC representation.
 
 use client::{
-    ControllerEventSource, FaultEvent, FaultRegistry, daemon,
+    ControllerEventSource, FaultEvent, FaultRegistry, LogRegistry, daemon,
     grpc::contracts::{
-        FaultFilter, FaultKind, ModuleId, RotationSensorId, fault,
-        spatial_controller_daemon_server::SpatialControllerDaemon,
+        FaultFilter, FaultKind, LogEntry, LogFilter, LogSeverity, ModuleId, RotationSensorId,
+        fault, spatial_controller_daemon_server::SpatialControllerDaemon,
     },
     service::{DaemonState, SpatialService},
 };
@@ -189,7 +189,7 @@ struct TestController {
     faults: FaultRegistry,
     rotation: tokio::sync::broadcast::Sender<docking::reports::nav::Rotation>,
     position: tokio::sync::broadcast::Sender<docking::reports::nav::Position>,
-    log: tokio::sync::broadcast::Sender<()>,
+    logs: LogRegistry,
     measurements: tokio::sync::broadcast::Sender<docking::reports::nav::RawRotationMeasurements>,
     calibration: tokio::sync::broadcast::Sender<docking::reports::calibration::CalibrationFinished>,
 }
@@ -200,7 +200,7 @@ impl Default for TestController {
             faults: FaultRegistry::default(),
             rotation: tokio::sync::broadcast::Sender::new(1),
             position: tokio::sync::broadcast::Sender::new(1),
-            log: tokio::sync::broadcast::Sender::new(1),
+            logs: LogRegistry::default(),
             measurements: tokio::sync::broadcast::Sender::new(1),
             calibration: tokio::sync::broadcast::Sender::new(1),
         }
@@ -218,8 +218,11 @@ impl ControllerEventSource for TestController {
     ) -> tokio::sync::broadcast::Receiver<docking::reports::nav::Position> {
         self.position.subscribe()
     }
-    fn subscribe_logs(&self) -> tokio::sync::broadcast::Receiver<()> {
-        self.log.subscribe()
+    fn subscribe_logs(&self) -> tokio::sync::broadcast::Receiver<LogEntry> {
+        self.logs.subscribe()
+    }
+    fn last_log(&self) -> LogEntry {
+        self.logs.last()
     }
     fn subscribe_rotation_measurements(
         &self,
@@ -339,4 +342,74 @@ async fn active_faults_returns_the_latched_set() {
 
     assert_eq!(snapshot.faults.len(), 1);
     assert!(snapshot.faults[0].active);
+}
+
+fn log_entry(content: &str, severity: LogSeverity) -> LogEntry {
+    LogEntry {
+        content: content.to_owned(),
+        origin: "device".to_owned(),
+        severity: severity as i32,
+        timestamp: "t=0ms".to_owned(),
+    }
+}
+
+#[tokio::test]
+async fn watch_logs_streams_and_filters_by_severity() {
+    let controller = TestController::default();
+    let service = service(controller.clone());
+
+    // LastLog starts with the daemon startup entry.
+    let initial = service
+        .last_log(Request::new(()))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(initial.origin, client::DAEMON_LOG_ORIGIN);
+    assert_eq!(initial.content, "spatial daemon started");
+
+    let mut stream = service
+        .watch_logs(Request::new(LogFilter {
+            min_severity: LogSeverity::Warning as i32,
+        }))
+        .await
+        .unwrap()
+        .into_inner();
+
+    // Entries below the minimum severity are dropped from the stream but
+    // still update LastLog.
+    controller
+        .logs
+        .publish(log_entry("debug", LogSeverity::Debug));
+    controller
+        .logs
+        .publish(log_entry("warning", LogSeverity::Warning));
+    controller
+        .logs
+        .publish(log_entry("error", LogSeverity::Error));
+
+    let warning = stream.next().await.unwrap().unwrap();
+    assert_eq!(warning.content, "warning");
+    let error = stream.next().await.unwrap().unwrap();
+    assert_eq!(error.content, "error");
+
+    let last = service
+        .last_log(Request::new(()))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(last.content, "error");
+    assert_eq!(last.origin, "device");
+}
+
+#[tokio::test]
+async fn watch_logs_rejects_unknown_severity() {
+    let controller = TestController::default();
+    let status = match service(controller)
+        .watch_logs(Request::new(LogFilter { min_severity: 99 }))
+        .await
+    {
+        Ok(_) => panic!("expected INVALID_ARGUMENT"),
+        Err(status) => status,
+    };
+    assert_eq!(status.code(), tonic::Code::InvalidArgument);
 }

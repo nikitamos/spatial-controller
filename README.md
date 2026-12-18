@@ -62,6 +62,18 @@ Device compilation uses Clang with GCC headers to compile C code.
 This can be overridden using the `DEVICE_CC` and `DEVICE_CFLAGS` environment
 variables.
 
+## Device logs
+
+The daemon collects `defmt` logs from the device when the firmware is built with
+USB logging (`make device-build-usb`) and flashed, and when the daemon can find
+the firmware ELF (by default
+`device/target/thumbv7em-none-eabihf/debug/spatial`; override with
+`SPATIAL_FIRMWARE_ELF`). The log collector runs in the background and reconnects
+when the device appears; device entries and the daemon startup entry are exposed
+through the `WatchLogs` and `LastLog` gRPC calls. See
+[`contracts/README.md`](contracts/README.md#logs) for filtering and the
+`SPATIAL_LOG_PORT` / `SPATIAL_LOG_BAUD` options.
+
 ## Blender add-on
 > [!WARNING]
 > This section was entirely written by AI

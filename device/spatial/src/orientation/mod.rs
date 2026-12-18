@@ -363,6 +363,7 @@ async fn fetch_readings<I: I2c + 'static, M: I2c + 'static>(
         Timer::after_millis(docking::constants::ORIENTATION_DELAY).await;
 
         if AXIS_SWITCH_REQUESTED.swap(false, Relaxed) {
+            defmt::info!("Axis swap!");
             axis_control.toggle_mode();
             match axis_control.mode {
                 AxisMode::Normal => defmt::info!("axis mode: physical yaw controls yaw"),

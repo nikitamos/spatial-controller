@@ -141,7 +141,7 @@ fn f32_lit(value: f64) -> String {
 
 fn emit_tree(out: &mut String, name: &str, nodes: &[KdNode], root: u16) {
     writeln!(out, "pub const {name}_ROOT: u16 = {root};").unwrap();
-    writeln!(out, "pub const {name}_NODES: [KdNode; POSE_COUNT] = [").unwrap();
+    writeln!(out, "pub static {name}_NODES: [KdNode; POSE_COUNT] = [").unwrap();
     for node in nodes {
         writeln!(
             out,
@@ -244,7 +244,7 @@ fn main() {
         f32_lit(inv_sigma_f32[5] as f64),
     )
     .unwrap();
-    writeln!(out, "pub const POSES: [MapPose; POSE_COUNT] = [").unwrap();
+    writeln!(out, "pub static POSES: [MapPose; POSE_COUNT] = [").unwrap();
     for pose in &poses {
         writeln!(
             out,

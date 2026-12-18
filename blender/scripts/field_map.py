@@ -469,8 +469,27 @@ def cmd_sweep(args: argparse.Namespace) -> int:
     data = load_map(path) if path.exists() else _new_file()
     sensors = ALL_SENSORS
     axis = args.axis
+    fixed_pitch = args.pitch if axis == "roll" else 0.0
+    arc_start = args.arc_start
+    arc_end = args.arc_end
+    is_arc = arc_start is not None and arc_end is not None
+    if is_arc:
+        if axis != "roll":
+            print("warning: --arc-start/--arc-end only meaningful with --axis roll")
+        arc_span = (arc_end - arc_start) % 360.0
+        if arc_span == 0:
+            arc_span = 360.0
+        if args.bins == 120:  # user didn't override — auto-scale
+            args.bins = max(2, int(round(120 * arc_span / 360)))
+            print(f"  auto --bins {args.bins} (arc_span={arc_span:g}°)")
+    else:
+        arc_span = 360.0
 
-    print(f"sweep: yaw={args.yaw:g} deg, axis={axis}, bins={args.bins}")
+    if axis == "roll":
+        print(f"sweep: yaw={args.yaw:g}, pitch={fixed_pitch:g} (fixed), "
+              f"axis={axis}, bins={args.bins}")
+    else:
+        print(f"sweep: yaw={args.yaw:g} deg, axis={axis}, bins={args.bins}")
     print(f"   file={path}, {len(data['poses'])} existing poses")
     existing = _available_sensors(data["poses"])
     if data["poses"] and set(existing) != set(ALL_SENSORS):
@@ -561,8 +580,12 @@ def cmd_sweep(args: argparse.Namespace) -> int:
             )
 
             # ---- Phase 2: sweep ----
-            print(f"\n>>> GO!  rotate the ball ~360 deg around {axis}  <<<")
-            print("    pauses to re-grip are OK. Ctrl-C when done.")
+            if is_arc:
+                print(f"\n>>> GO!  rotate roll from {arc_start:g}° to {arc_end:g}°  <<<")
+                print("    pause OK within arc. Ctrl-C when you reach the end.")
+            else:
+                print(f"\n>>> GO!  rotate the ball ~360 deg around {axis}  <<<")
+                print("    pauses to re-grip are OK. Ctrl-C when done.")
 
             sweep_samples: list[tuple[int, SensorFields]] = []
             max_dist = 0.0
@@ -671,7 +694,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
                 f"(max dist: {max_dist:.1f} sigma, ratio {ratio:.2f})"
             )
 
-            if ratio > 0.4:
+            if ratio > 0.4 and not is_arc:
                 print(
                     f"warning: end field is {ratio * 100:.0f}% of max deviation "
                     "from start. The sweep may not have completed a full 360 "
@@ -697,6 +720,8 @@ def cmd_sweep(args: argparse.Namespace) -> int:
                 f"{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')}"
                 f"_yaw{args.yaw:g}_{axis}"
             )
+            if is_arc:
+                sweep_id += f"_arc{arc_start:g}_{arc_end:g}"
 
             empty_bins = 0
             sample_counts: list[int] = []
@@ -707,7 +732,15 @@ def cmd_sweep(args: argparse.Namespace) -> int:
                 if not samples_in_bin:
                     empty_bins += 1
                     continue
-                pitch_deg = (i + 0.5) * 360.0 / n_bins
+                if axis == "pitch":
+                    pitch_deg = (i + 0.5) * 360.0 / n_bins
+                    roll_deg = 0.0
+                else:
+                    pitch_deg = fixed_pitch
+                    if is_arc:
+                        roll_deg = (arc_start + (i + 0.5) * arc_span / n_bins) % 360.0
+                    else:
+                        roll_deg = (i + 0.5) * 360.0 / n_bins
                 means = {
                     name: _mean([f[name] for f in samples_in_bin])
                     for name in sensors
@@ -720,7 +753,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
                     "index": pose_index,
                     "yaw_deg": float(args.yaw),
                     "pitch_deg": pitch_deg,
-                    "roll_deg": 0.0,
+                    "roll_deg": roll_deg,
                     "n": len(samples_in_bin),
                     "source": "sweep",
                     "sweep_id": sweep_id,
@@ -752,6 +785,9 @@ def cmd_sweep(args: argparse.Namespace) -> int:
                 "yaw_deg": float(args.yaw),
                 "axis": axis,
                 "bins": n_bins,
+                "pitch_fixed_deg": fixed_pitch if axis == "roll" else None,
+                "arc_start_deg": arc_start if is_arc else None,
+                "arc_end_deg": arc_end if is_arc else None,
                 "poses_written": len(new_poses),
                 "empty_bins": empty_bins,
                 "stop_reason": stop_reason,
@@ -1289,13 +1325,31 @@ def _build_parser() -> argparse.ArgumentParser:
         "--yaw",
         type=float,
         required=True,
-        help="yaw angle for this sweep, degrees",
+        help="fixed yaw for this sweep, degrees",
     )
     sweep.add_argument(
         "--axis",
-        choices=("pitch",),
+        choices=("pitch", "roll"),
         default="pitch",
-        help="axis to sweep (default: pitch; roll sweeps are not supported yet)",
+        help="axis to sweep around (default: pitch)",
+    )
+    sweep.add_argument(
+        "--pitch",
+        type=float,
+        default=0.0,
+        help="fixed pitch when --axis roll (default: 0)",
+    )
+    sweep.add_argument(
+        "--arc-start",
+        type=float,
+        default=None,
+        help="arc mode: roll start angle, degrees (use with --arc-end)",
+    )
+    sweep.add_argument(
+        "--arc-end",
+        type=float,
+        default=None,
+        help="arc mode: roll end angle, degrees (use with --arc-start)",
     )
     sweep.add_argument(
         "--bins",

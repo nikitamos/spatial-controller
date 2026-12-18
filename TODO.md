@@ -6,3 +6,6 @@
 
 ## Сингулярности
 pitch=0, переход 180 - 200 слишком резкий
+for y in 20 40 60 80 100 120 140 160 180 200 220 240 260 280 300 320 340; do
+  uv run python scripts/field_map.py sweep field_map.json --yaw $y --axis roll --pitch 0
+done

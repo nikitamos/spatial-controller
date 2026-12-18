@@ -290,14 +290,79 @@ fn rotate_mlx(u: Vec3) -> Vec3 {
     u
 }
 
-// #[embassy_executor::task]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AxisMode {
+    /// Physical yaw controls logical yaw (Rz).
+    Normal,
+    /// Physical yaw controls logical roll (Rx); logical yaw stays fixed.
+    YawAsRoll,
+}
+
+/// Maps the physical yaw/pitch estimate onto logical yaw, pitch and roll.
+///
+/// Logical yaw and roll are integrated independently so that switching modes
+/// freezes the inactive axis at its last value instead of jumping.
+struct AxisControl {
+    mode: AxisMode,
+    yaw_deg: f32,
+    roll_deg: f32,
+    last_physical_yaw_deg: f32,
+    rebase_physical_yaw: bool,
+}
+
+impl AxisControl {
+    const fn new() -> Self {
+        Self {
+            mode: AxisMode::Normal,
+            yaw_deg: 0.0,
+            roll_deg: 0.0,
+            last_physical_yaw_deg: 0.0,
+            rebase_physical_yaw: false,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.yaw_deg = 0.0;
+        self.roll_deg = 0.0;
+        self.last_physical_yaw_deg = 0.0;
+        self.rebase_physical_yaw = false;
+    }
+
+    fn toggle_mode(&mut self) {
+        self.mode = match self.mode {
+            AxisMode::Normal => AxisMode::YawAsRoll,
+            AxisMode::YawAsRoll => AxisMode::Normal,
+        };
+        // Start the newly active axis from the current physical yaw without
+        // applying any accumulated physical-yaw delta to it.
+        self.rebase_physical_yaw = true;
+    }
+
+    /// Apply a new physical yaw estimate and return `(logical_yaw, roll)`.
+    fn update(&mut self, physical_yaw_deg: f32) -> (f32, f32) {
+        let delta = if self.rebase_physical_yaw {
+            self.rebase_physical_yaw = false;
+            0.0
+        } else {
+            field_map::angle_diff_deg(physical_yaw_deg, self.last_physical_yaw_deg)
+        };
+        self.last_physical_yaw_deg = physical_yaw_deg;
+
+        match self.mode {
+            AxisMode::Normal => self.yaw_deg += delta,
+            AxisMode::YawAsRoll => self.roll_deg += delta,
+        }
+        (self.yaw_deg, self.roll_deg)
+    }
+}
+
 async fn fetch_readings<I: I2c + 'static, M: I2c + 'static>(
     sender: &'static UsbHidSink,
     tle: Option<Tlx493d<'static, I>>,
     mlx: MlxSensor<M>,
 ) {
     let mut prev_angles = Vec3::ZERO;
-    let mut send_raw = true;
+    let mut axis_control = AxisControl::new();
     let mut tle_fault = FaultLatch::new(FaultSensor::Tle493d);
     let mut mlx_fault = FaultLatch::new(FaultSensor::Mlx90393);
     let mut tle = TleState::new(tle);
@@ -310,6 +375,14 @@ async fn fetch_readings<I: I2c + 'static, M: I2c + 'static>(
     loop {
         Timer::after_millis(docking::constants::ORIENTATION_DELAY).await;
 
+        if AXIS_SWITCH_REQUESTED.swap(false, Relaxed) {
+            axis_control.toggle_mode();
+            match axis_control.mode {
+                AxisMode::Normal => defmt::info!("axis mode: physical yaw controls yaw"),
+                AxisMode::YawAsRoll => defmt::info!("axis mode: physical yaw controls roll"),
+            }
+        }
+
         // An uploaded calibration profile changes the offsets asynchronously;
         // reset the smoothing/rotation baselines when that happens.
         let offsets = orientation_offsets();
@@ -317,6 +390,7 @@ async fn fetch_readings<I: I2c + 'static, M: I2c + 'static>(
             applied_offsets = offsets;
             prev_angles = Vec3::ZERO;
             tracker.reset();
+            axis_control.reset();
         }
         let (tle_offset, mlx_offset) = offsets;
 
@@ -348,6 +422,7 @@ async fn fetch_readings<I: I2c + 'static, M: I2c + 'static>(
             ));
             prev_angles = Vec3::ZERO;
             tracker.reset();
+            axis_control.reset();
             defmt::info!("orientation calibration finished: {}", status.wire());
             continue;
         }
@@ -357,21 +432,19 @@ async fn fetch_readings<I: I2c + 'static, M: I2c + 'static>(
         tle_fault.update(sender, tle.fault);
         mlx_fault.update(sender, mlx.fault);
 
-        if send_raw {
-            let now = Instant::now();
-            defmt::debug!("Sending raw measurement");
-            let tle_field = tle_field.unwrap_or(Vec3::ZERO);
-            let mlx_field = mlx_field.unwrap_or(Vec3::ZERO);
-            sender.send(RawRotationMeasurements {
-                tle_x: tle_field.x,
-                tle_y: tle_field.y,
-                tle_z: tle_field.z,
-                mlx_x: mlx_field.x,
-                mlx_y: mlx_field.y,
-                mlx_z: mlx_field.z,
-                timestamp_micros: now.as_micros(),
-            });
-        }
+        let now = Instant::now();
+        defmt::debug!("Sending raw measurement");
+        let tle_raw = tle_field.unwrap_or(Vec3::ZERO);
+        let mlx_raw = mlx_field.unwrap_or(Vec3::ZERO);
+        sender.send(RawRotationMeasurements {
+            tle_x: tle_raw.x,
+            tle_y: tle_raw.y,
+            tle_z: tle_raw.z,
+            mlx_x: mlx_raw.x,
+            mlx_y: mlx_raw.y,
+            mlx_z: mlx_raw.z,
+            timestamp_micros: now.as_micros(),
+        });
 
         let Some(estimate) = tracker.update(
             tle_field.map(|field| field.to_array()),
@@ -380,9 +453,9 @@ async fn fetch_readings<I: I2c + 'static, M: I2c + 'static>(
             continue;
         };
 
-        // Field-map Euler convention: R = Rz(yaw) @ Ry(pitch) @ Rx(roll),
-        // with the 2DoF demo fixing roll to zero.
-        let target = Vec3::new(0.0, estimate.pitch_deg, estimate.yaw_deg);
+        // Field-map Euler convention: R = Rz(yaw) @ Ry(pitch) @ Rx(roll).
+        let (logical_yaw, logical_roll) = axis_control.update(estimate.yaw_deg);
+        let target = Vec3::new(logical_roll, estimate.pitch_deg, logical_yaw);
         let d = Vec3::new(
             field_map::angle_diff_deg(target.x, prev_angles.x),
             field_map::angle_diff_deg(target.y, prev_angles.y),
@@ -392,26 +465,26 @@ async fn fetch_readings<I: I2c + 'static, M: I2c + 'static>(
         // accumulates instead of being truncated away every sample.
         let step = Vec3::new(d.x as i16 as f32, d.y as i16 as f32, d.z as i16 as f32);
 
-        let yaw = estimate.yaw_deg * f32::consts::PI / 180.0;
+        let yaw = logical_yaw * f32::consts::PI / 180.0;
         let pitch = estimate.pitch_deg * f32::consts::PI / 180.0;
+        let roll = logical_roll * f32::consts::PI / 180.0;
         let half_yaw = yaw * 0.5;
         let half_pitch = pitch * 0.5;
+        let half_roll = roll * 0.5;
         let (sy, cy) = (libm::sinf(half_yaw), libm::cosf(half_yaw));
         let (sp, cp) = (libm::sinf(half_pitch), libm::cosf(half_pitch));
-        // Hamilton quaternion for Rz(yaw) * Ry(pitch).
+        let (sr, cr) = (libm::sinf(half_roll), libm::cosf(half_roll));
+        // Hamilton quaternion for Rz(yaw) * Ry(pitch) * Rx(roll).
         sender.send(Rotation {
             rx: step.x as i16,
             ry: step.y as i16,
             rz: step.z as i16,
-            qx: -sy * sp,
-            qy: cy * sp,
-            qz: sy * cp,
-            qw: cy * cp,
+            qx: cy * cp * sr - sy * sp * cr,
+            qy: cy * sp * cr + sy * cp * sr,
+            qz: sy * cp * cr - cy * sp * sr,
+            qw: cy * cp * cr + sy * sp * sr,
         });
         prev_angles += step;
-        if BUTTON_DOWN.load(Relaxed) {
-            send_raw = !send_raw;
-        }
     }
 }
 
@@ -474,12 +547,10 @@ fn read_mlx<I: I2c>(
 
 async fn button_task(mut button: ExtiInput<'_, Async>, notifier: &AtomicBool) {
     loop {
-        notifier.store(false, Relaxed);
         button.wait_for_falling_edge().await;
-
         Timer::after(Duration::from_millis(30)).await;
 
-        while button.is_low() {
+        if button.is_low() {
             notifier.store(true, Relaxed);
             defmt::debug!("button pressed");
             button.wait_for_rising_edge().await;
@@ -536,7 +607,7 @@ impl<I: I2c + 'static, M: I2c + 'static> Module for OrientationModule<I, M> {
         let comm = self.sink;
         join(
             fetch_readings(comm, self.tle, self.mlx),
-            button_task(self.button, &BUTTON_DOWN),
+            button_task(self.button, &AXIS_SWITCH_REQUESTED),
         )
         .await;
     }
@@ -544,4 +615,4 @@ impl<I: I2c + 'static, M: I2c + 'static> Module for OrientationModule<I, M> {
     type Storage = OrientationModuleStaticStorage<I, M>;
 }
 
-static BUTTON_DOWN: AtomicBool = AtomicBool::new(false);
+static AXIS_SWITCH_REQUESTED: AtomicBool = AtomicBool::new(false);

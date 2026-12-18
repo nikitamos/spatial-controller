@@ -337,6 +337,12 @@ impl Module for ShiftModule {
                     health.saturated_mask
                 );
             }
+
+            // `Ticker::next` does not yield once a period has been missed, so
+            // a slow frame would otherwise monopolize the main task and starve
+            // the USB stack joined with the modules. Always give the other
+            // futures a poll before waiting for the next period.
+            embassy_futures::yield_now().await;
         }
     }
 }

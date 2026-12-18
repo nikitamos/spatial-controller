@@ -1,9 +1,4 @@
-use core::{
-    any::type_name,
-    sync::atomic::{AtomicBool, Ordering},
-};
-
-pub mod reset;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use docking::{
     constants::USB_POLL_MS,
@@ -22,7 +17,7 @@ use embassy_usb::{
         Config, HidBootProtocol, HidReader, HidReaderWriter, HidSubclass, HidWriter, ReadError,
         State,
     },
-    driver::Driver,
+    driver::{Driver, EndpointError},
 };
 use glam::Vec3;
 use zerocopy::FromBytes;
@@ -105,14 +100,10 @@ impl UsbHidSink {
         } else {
             let end = bytes.len();
             buf[..end].copy_from_slice(bytes);
-            if let Err(embassy_sync::channel::TrySendError::Full(_msg)) =
-                self.tx.try_send((buf, end))
-            {
-                defmt::error!(
-                    "failed to send report `{}`: queue is overfull",
-                    type_name::<T>()
-                );
-            }
+            // Drop rather than logging when the bounded queue is full (for
+            // example before the host enables the IN endpoint): logging from
+            // the sampling loop can block on RTT and starve the USB stack.
+            let _ = self.tx.try_send((buf, end));
         }
     }
 
@@ -274,8 +265,18 @@ where
             async {
                 loop {
                     let (value, size) = comm.recv_from_device().await;
-                    if let Err(e) = writer.write(&value[..size]).await {
-                        defmt::error!("Failed to send report: {}", e);
+                    // Before USB enumeration (and across bus resets) the IN
+                    // endpoint is disabled. Wait for it to come back instead
+                    // of discarding the report with an error log every sample.
+                    loop {
+                        match writer.write(&value[..size]).await {
+                            Ok(()) => break,
+                            Err(EndpointError::Disabled) => writer.ready().await,
+                            Err(error) => {
+                                defmt::error!("failed to send input report: {}", error);
+                                break;
+                            }
+                        }
                     }
                 }
             },

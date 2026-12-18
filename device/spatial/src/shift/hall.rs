@@ -12,6 +12,7 @@ use core::{
 
 use embassy_stm32::{
     adc::{Adc, AnyAdcChannel, SampleTime},
+    pac,
     peripherals::ADC1,
 };
 use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex};
@@ -82,8 +83,8 @@ impl HallCalibration {
 pub use shift_core::{HallFrame, SENSORS};
 
 pub struct HallArray {
-    adc: Adc<'static, ADC1>,
-    channels: [AnyAdcChannel<'static, ADC1>; SENSORS],
+    _adc: Adc<'static, ADC1>,
+    channels: [u8; SENSORS],
     calibration: HallCalibration,
     faulty: [bool; SENSORS],
     counter: [u8; SENSORS],
@@ -95,9 +96,47 @@ impl HallArray {
         channels: [AnyAdcChannel<'static, ADC1>; SENSORS],
         calibration: HallCalibration,
     ) -> Self {
+        // Keep the embassy ADC handle for clock/power initialization, but
+        // configure the ADC once and start conversions directly. Calling
+        // `blocking_read` for every sample stops the ADC, waits for it to
+        // restart and reconfigures the sequence for all 5 x 32 conversions;
+        // that overshot the 10 ms shift period by itself and starved every
+        // other future joined into the main task.
+        let regs = pac::ADC1;
+        regs.cr2().modify(|w| {
+            w.set_adon(true);
+            w.set_cont(false);
+            w.set_dma(false);
+        });
+        regs.cr1().modify(|w| {
+            w.set_scan(false);
+            w.set_discen(false);
+            w.set_eocie(false);
+            w.set_ovrie(false);
+        });
+        regs.sqr1().modify(|w| w.set_l(0));
+        let mut hw_channels = [0u8; SENSORS];
+        for (i, channel) in channels.iter().enumerate() {
+            let hw_channel = channel.get_hw_channel();
+            hw_channels[i] = hw_channel;
+            let sample_time = SAMPLE_TIME;
+            if hw_channel <= 9 {
+                regs.smpr2()
+                    .modify(|w| w.set_smp(hw_channel as _, sample_time));
+            } else {
+                regs.smpr1()
+                    .modify(|w| w.set_smp((hw_channel - 10) as _, sample_time));
+            }
+        }
+        regs.sqr3().modify(|w| w.set_sq(0, hw_channels[0]));
+        regs.sr().modify(|w| {
+            w.set_eoc(false);
+            w.set_ovr(false);
+        });
+
         Self {
-            adc,
-            channels,
+            _adc: adc,
+            channels: hw_channels,
             calibration,
             faulty: [false; SENSORS],
             counter: [0; SENSORS],
@@ -114,24 +153,33 @@ impl HallArray {
             valid: [true; SENSORS],
         };
 
+        let regs = pac::ADC1;
+        let mut sums = [0u32; SENSORS];
+        let mut lows = [u16::MAX; SENSORS];
+        let mut highs = [0u16; SENSORS];
+        for _ in 0..OVERSAMPLING {
+            for i in 0..SENSORS {
+                regs.sqr3().modify(|w| w.set_sq(0, self.channels[i]));
+                regs.sr().modify(|w| w.set_eoc(false));
+                regs.cr2().modify(|w| w.set_swstart(true));
+                while !regs.sr().read().strt() {}
+                while !regs.sr().read().eoc() {}
+                let sample = regs.dr().read().data();
+                sums[i] += sample as u32;
+                lows[i] = lows[i].min(sample);
+                highs[i] = highs[i].max(sample);
+            }
+        }
+
         let offsets = offsets();
         for i in 0..SENSORS {
-            let mut sum = 0u32;
-            let mut low = u16::MAX;
-            let mut high = 0u16;
-            for _ in 0..OVERSAMPLING {
-                let sample = self.adc.blocking_read(&mut self.channels[i], SAMPLE_TIME);
-                sum += sample as u32;
-                low = low.min(sample);
-                high = high.max(sample);
-            }
-            let raw = (sum / OVERSAMPLING) as u16;
+            let raw = (sums[i] / OVERSAMPLING) as u16;
 
             self.update_fault(i, !(FAULT_LOW..=FAULT_HIGH).contains(&raw));
 
             let c = &self.calibration;
             frame.raw[i] = raw;
-            frame.spread[i] = high - low;
+            frame.spread[i] = highs[i] - lows[i];
             frame.faulted[i] = self.faulty[i];
             frame.saturated[i] = !(SAT_LOW..=SAT_HIGH).contains(&raw);
             frame.valid[i] = !frame.faulted[i] && !frame.saturated[i];

@@ -20,7 +20,6 @@ use panic_probe as _;
 use spatial::orientation::{MlxSensor, OrientationModule, OrientationModuleConfig};
 use spatial::shift::{ShiftModule, ShiftModuleConfig};
 use spatial::status::{StatusModule, StatusModuleBuilder};
-use spatial::usb::reset::ResetSafeDriver;
 use spatial::usb::{UsbHidProvider, UsbHidProviderBuilder};
 use spatial::{Module, ModuleBuilder, ModuleCollection, init_module};
 use tle493d::Tlx493d;
@@ -32,8 +31,7 @@ bind_interrupts!(struct Irqs {
     EXTI0 => exti::InterruptHandler<embassy_stm32::interrupt::typelevel::EXTI0>;
 });
 
-type Driver =
-    ResetSafeDriver<'static, embassy_stm32::usb::Driver<'static, peripherals::USB_OTG_FS>>;
+type Driver = embassy_stm32::usb::Driver<'static, peripherals::USB_OTG_FS>;
 type EmbassyI2c =
     embassy_stm32::i2c::I2c<'static, embassy_stm32::mode::Blocking, embassy_stm32::i2c::Master>;
 
@@ -98,7 +96,7 @@ async fn main(spawner: Spawner) {
         static mut EP_OUT: [u8; 256] = [0; 256];
         let mut config = embassy_stm32::usb::Config::default();
         config.vbus_detection = false;
-        let driver = embassy_stm32::usb::Driver::new_fs(
+        embassy_stm32::usb::Driver::new_fs(
             // this operation can not fail
             p.USB_OTG_FS,
             Irqs,
@@ -107,8 +105,7 @@ async fn main(spawner: Spawner) {
             // SAFETY: no other reference is created to the static variable
             unsafe { (&raw mut EP_OUT).as_mut_unchecked() },
             config,
-        );
-        ResetSafeDriver::new(driver)
+        )
     };
 
     // let driver = *DRIVER.get().await;

@@ -55,3 +55,6 @@ glam = { version = "0.34.2", default-features = false, features=["libm", "intege
 libm = "0.2.16"
 thiserror = { version = "2.0.21", default-features = false }
 # nb = "1.0.0"
+
+[build-dependencies]
+serde_json = "1"

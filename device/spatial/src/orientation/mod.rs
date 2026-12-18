@@ -27,6 +27,8 @@ use tle493d::Tlx493d;
 
 use crate::{Module, ModuleBuilder, StaticStorage, usb::UsbHidSink};
 
+mod field_map;
+
 /// MLX90393 driver as wired on the device: blocking I2C on `I2C2`, no DRDY pin.
 pub type MlxSensor<I> = mlx90393::MLX90393<I, Delay, Input<'static>>;
 
@@ -295,14 +297,13 @@ async fn fetch_readings<I: I2c + 'static, M: I2c + 'static>(
     mlx: MlxSensor<M>,
 ) {
     let mut prev_angles = Vec3::ZERO;
-    let mut prev_smoothed: Vec3 = Vec3::ZERO;
     let mut send_raw = true;
     let mut tle_fault = FaultLatch::new(FaultSensor::Tle493d);
     let mut mlx_fault = FaultLatch::new(FaultSensor::Mlx90393);
     let mut tle = TleState::new(tle);
     let mut mlx = MlxState::new(mlx);
+    let mut tracker = field_map::Tracker::new();
     let mut applied_offsets = orientation_offsets();
-    const ALPHA: f32 = 0.4;
 
     mlx.poll_retry();
 
@@ -315,7 +316,7 @@ async fn fetch_readings<I: I2c + 'static, M: I2c + 'static>(
         if offsets != applied_offsets {
             applied_offsets = offsets;
             prev_angles = Vec3::ZERO;
-            prev_smoothed = Vec3::ZERO;
+            tracker.reset();
         }
         let (tle_offset, mlx_offset) = offsets;
 
@@ -346,7 +347,7 @@ async fn fetch_readings<I: I2c + 'static, M: I2c + 'static>(
                 status,
             ));
             prev_angles = Vec3::ZERO;
-            prev_smoothed = Vec3::ZERO;
+            tracker.reset();
             defmt::info!("orientation calibration finished: {}", status.wire());
             continue;
         }
@@ -372,46 +373,39 @@ async fn fetch_readings<I: I2c + 'static, M: I2c + 'static>(
             });
         }
 
-        // The legacy orientation estimate is defined in the TLE493D frame.
-        // Without a valid TLE sample, keep reading/reporting available sensors
-        // but do not emit a rotation derived from another frame.
-        let Some(b) = tle_field else {
+        let Some(estimate) = tracker.update(
+            tle_field.map(|field| field.to_array()),
+            mlx_field.map(|field| field.to_array()),
+        ) else {
             continue;
         };
 
-        let f = ALPHA * b + prev_smoothed * (1.0 - ALPHA);
-        prev_smoothed = f;
+        // Field-map Euler convention: R = Rz(yaw) @ Ry(pitch) @ Rx(roll),
+        // with the 2DoF demo fixing roll to zero.
+        let target = Vec3::new(0.0, estimate.pitch_deg, estimate.yaw_deg);
+        let d = Vec3::new(
+            field_map::angle_diff_deg(target.x, prev_angles.x),
+            field_map::angle_diff_deg(target.y, prev_angles.y),
+            field_map::angle_diff_deg(target.z, prev_angles.z),
+        );
+        // Keep the fractional part in `prev_angles` so slow motion
+        // accumulates instead of being truncated away every sample.
+        let step = Vec3::new(d.x as i16 as f32, d.y as i16 as f32, d.z as i16 as f32);
 
-        if f.length() < 0.5 {
-            continue;
-        }
-
-        let f = f.normalize();
-
-        let yaw = libm::atan2f(-f.x, -f.z); // radians, around +Y
-        let pitch = libm::asinf(f.y.clamp(-1.0, 1.0)); // radians, around +X (clamp for FP safety)
-        let roll = 0.0_f32;
-
-        // convert to degrees
-        let euler = Vec3::new(pitch, yaw, roll) * 180.0 / f32::consts::PI;
-        let d = euler - prev_angles;
-        // The report carries whole degrees as relative Euler increments and
-        // the absolute orientation as a Hamilton (right-handed) quaternion.
-        // The current rotation is Ry(yaw) * Rx(pitch) (roll is 0).
+        let yaw = estimate.yaw_deg * f32::consts::PI / 180.0;
+        let pitch = estimate.pitch_deg * f32::consts::PI / 180.0;
         let half_yaw = yaw * 0.5;
         let half_pitch = pitch * 0.5;
         let (sy, cy) = (libm::sinf(half_yaw), libm::cosf(half_yaw));
         let (sp, cp) = (libm::sinf(half_pitch), libm::cosf(half_pitch));
-        // Keep the fractional part in `prev_angles` so slow motion
-        // accumulates instead of being truncated away every sample.
-        let step = Vec3::new(d.x as i16 as f32, d.y as i16 as f32, d.z as i16 as f32);
+        // Hamilton quaternion for Rz(yaw) * Ry(pitch).
         sender.send(Rotation {
             rx: step.x as i16,
             ry: step.y as i16,
             rz: step.z as i16,
-            qx: cy * sp,
-            qy: sy * cp,
-            qz: -sy * sp,
+            qx: -sy * sp,
+            qy: cy * sp,
+            qz: sy * cp,
             qw: cy * cp,
         });
         prev_angles += step;

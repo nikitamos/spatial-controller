@@ -6,7 +6,7 @@ use core::{
 };
 // use libm::Float;
 
-use defmt::{Debug2Format, Display2Format};
+use defmt::Display2Format;
 use docking::{
     constants::ORIENTATION_DELAY,
     reports::{
@@ -14,7 +14,7 @@ use docking::{
             CalibrationFinished, Module as CalibrationModule, Status as CalibrationStatus,
         },
         fault::{Fault, Kind as FaultKind, Module as FaultModule, RotationSensor as FaultSensor},
-        nav::{Buttons, RawRotationMeasurements, Rotation},
+        nav::{RawRotationMeasurements, Rotation},
     },
 };
 use embassy_futures::join::join;
@@ -22,12 +22,8 @@ use embassy_stm32::{exti::ExtiInput, gpio::Input, mode::Async};
 use embassy_sync::blocking_mutex::{Mutex as BlockingMutex, raw::CriticalSectionRawMutex};
 use embassy_time::{Delay, Duration, Instant, Timer};
 use embedded_hal::i2c::I2c;
-use glam::{I16Vec3, IVec3, Vec3};
-use tle493d::{
-    Tlx493d,
-    i2c::{I2cInterface, I2cInterfaceVTable},
-    types::SensorType,
-};
+use glam::Vec3;
+use tle493d::Tlx493d;
 
 use crate::{Module, ModuleBuilder, StaticStorage, usb::UsbHidSink};
 
@@ -86,12 +82,10 @@ pub fn install_orientation_offsets(tle: Vec3, mlx: Vec3) {
 
 pub struct OrientationModule<I: I2c + 'static, M: I2c + 'static> {
     sink: &'static UsbHidSink,
-    tle: Tlx493d<'static, I>,
+    tle: Option<Tlx493d<'static, I>>,
     mlx: MlxSensor<M>,
     button: ExtiInput<'static, Async>,
 }
-
-type Sensor = tle493d::types::W2B6;
 
 struct VecFmt(pub Vec3);
 
@@ -166,6 +160,124 @@ impl FaultLatch {
     }
 }
 
+/// How long to wait before retrying MLX90393 initialization after a failure.
+const MLX_RETRY_DELAY: Duration = Duration::from_millis(500);
+
+fn fault_kind<E>(error: &crate::Error<E>) -> FaultKind {
+    match error {
+        crate::Error::Infinite => FaultKind::InvalidData,
+        _ => FaultKind::OutOfRange,
+    }
+}
+
+struct TleState<I: I2c + 'static> {
+    sensor: Option<Tlx493d<'static, I>>,
+    fault: Option<FaultKind>,
+}
+
+impl<I: I2c + 'static> TleState<I> {
+    fn new(sensor: Option<Tlx493d<'static, I>>) -> Self {
+        let fault = sensor.is_none().then_some(FaultKind::OutOfRange);
+        Self { sensor, fault }
+    }
+
+    fn available(&self) -> bool {
+        self.sensor.is_some()
+    }
+
+    fn read(&mut self, tle_offset: Vec3) -> Option<Vec3> {
+        let result = match self.sensor.as_mut() {
+            Some(sensor) => read_tle(sensor, tle_offset),
+            None => return None,
+        };
+
+        match result {
+            Ok(field) => {
+                self.fault = None;
+                Some(field)
+            }
+            Err(crate::Error::Infinite) => {
+                self.fault = Some(FaultKind::InvalidData);
+                None
+            }
+            Err(error) => {
+                defmt::error!("failed to read TLE: {}", Display2Format(&error));
+                self.fault = Some(FaultKind::OutOfRange);
+                // A dead TLE493D must not be addressed again: every further
+                // transfer would only block the loop until the I2C timeout.
+                self.sensor = None;
+                None
+            }
+        }
+    }
+}
+
+struct MlxState<M: I2c> {
+    sensor: MlxSensor<M>,
+    ready: bool,
+    fault: Option<FaultKind>,
+    retry_at: Instant,
+}
+
+impl<M: I2c> MlxState<M> {
+    fn new(sensor: MlxSensor<M>) -> Self {
+        Self {
+            sensor,
+            ready: false,
+            fault: None,
+            retry_at: Instant::now(),
+        }
+    }
+
+    fn ready(&self) -> bool {
+        self.ready
+    }
+
+    /// Initializes the MLX90393, or retries initialization after the backoff.
+    fn poll_retry(&mut self) {
+        if self.ready || Instant::now() < self.retry_at {
+            return;
+        }
+
+        match configure_mlx(&mut self.sensor) {
+            Ok(()) => {
+                defmt::info!("MLX90393 initialized");
+                self.ready = true;
+                self.fault = None;
+            }
+            Err(error) => {
+                defmt::error!("failed to initialize MLX: {}", Display2Format(&error));
+                self.fault = Some(fault_kind(&error));
+                self.retry_at = Instant::now() + MLX_RETRY_DELAY;
+            }
+        }
+    }
+
+    fn read(&mut self, mlx_offset: Vec3) -> Option<Vec3> {
+        if !self.ready {
+            return None;
+        }
+
+        match read_mlx(&mut self.sensor, mlx_offset) {
+            Ok(field) => {
+                self.fault = None;
+                Some(field)
+            }
+            Err(crate::Error::Infinite) => {
+                self.fault = Some(FaultKind::InvalidData);
+                None
+            }
+            Err(error) => {
+                defmt::error!("failed to read MLX: {}", Display2Format(&error));
+                self.fault = Some(FaultKind::OutOfRange);
+                self.ready = false;
+                self.retry_at = Instant::now() + MLX_RETRY_DELAY;
+                None
+            }
+        }
+    }
+}
+
 /// In current sensor configuration TLE outputs coordinates in a left-handed frame,
 /// with Z axis facing outwards.
 fn rotate_tle(Vec3 { x, y, z }: Vec3) -> Vec3 {
@@ -179,17 +291,21 @@ fn rotate_mlx(u: Vec3) -> Vec3 {
 // #[embassy_executor::task]
 async fn fetch_readings<I: I2c + 'static, M: I2c + 'static>(
     sender: &'static UsbHidSink,
-    mut sensor: Tlx493d<'static, I>,
-    mut mlx: MlxSensor<M>,
+    tle: Option<Tlx493d<'static, I>>,
+    mlx: MlxSensor<M>,
 ) {
     let mut prev_angles = Vec3::ZERO;
     let mut prev_smoothed: Vec3 = Vec3::ZERO;
-    let mut prev_raw = I16Vec3::ZERO;
     let mut send_raw = true;
     let mut tle_fault = FaultLatch::new(FaultSensor::Tle493d);
     let mut mlx_fault = FaultLatch::new(FaultSensor::Mlx90393);
+    let mut tle = TleState::new(tle);
+    let mut mlx = MlxState::new(mlx);
     let mut applied_offsets = orientation_offsets();
     const ALPHA: f32 = 0.4;
+
+    mlx.poll_retry();
+
     loop {
         Timer::after_millis(docking::constants::ORIENTATION_DELAY).await;
 
@@ -203,19 +319,28 @@ async fn fetch_readings<I: I2c + 'static, M: I2c + 'static>(
         }
         let (tle_offset, mlx_offset) = offsets;
 
+        mlx.poll_retry();
+
         if sender.take_calibration_request() {
             defmt::info!("orientation calibration started");
-            let status = match calibrate(&mut sensor, &mut mlx).await {
-                Ok((tle, mlx)) => {
-                    install_orientation_offsets(tle, mlx);
-                    applied_offsets = (tle, mlx);
-                    CalibrationStatus::Success
+            let status = if tle.available() && mlx.ready() {
+                match calibrate(&mut tle, &mut mlx).await {
+                    Some((tle, mlx)) => {
+                        install_orientation_offsets(tle, mlx);
+                        applied_offsets = (tle, mlx);
+                        CalibrationStatus::Success
+                    }
+                    None => {
+                        defmt::error!("orientation calibration failed");
+                        CalibrationStatus::Failed
+                    }
                 }
-                Err(error) => {
-                    defmt::error!("orientation calibration failed: {}", Display2Format(&error));
-                    CalibrationStatus::Failed
-                }
+            } else {
+                defmt::warn!("orientation calibration unavailable: sensor offline");
+                CalibrationStatus::Failed
             };
+            tle_fault.update(sender, tle.fault);
+            mlx_fault.update(sender, mlx.fault);
             sender.send(CalibrationFinished::new(
                 CalibrationModule::Rotation,
                 status,
@@ -226,38 +351,34 @@ async fn fetch_readings<I: I2c + 'static, M: I2c + 'static>(
             continue;
         }
 
-        let mlx_field = match read_mlx(&mut mlx, mlx_offset) {
-            Ok(x) => x,
-            Err(error) => {
-                defmt::error!("failed to read MLX: {}", Display2Format(&error));
-                continue;
-            }
-        };
-
-        let b = match read_tle::<_, ()>(&mut sensor, tle_offset) {
-            Ok(x) => x,
-            Err(error) => {
-                defmt::error!("failed to read TLE: {}", Display2Format(&error));
-                continue;
-            }
-        };
-
-        // tle_fault.update(sender, (!b.is_finite()).then_some(FaultKind::InvalidData));
+        let tle_field = tle.read(tle_offset);
+        let mlx_field = mlx.read(mlx_offset);
+        tle_fault.update(sender, tle.fault);
+        mlx_fault.update(sender, mlx.fault);
 
         if send_raw {
             let now = Instant::now();
             defmt::debug!("Sending raw measurement");
-            let mlx = mlx_field;
+            let tle_field = tle_field.unwrap_or(Vec3::ZERO);
+            let mlx_field = mlx_field.unwrap_or(Vec3::ZERO);
             sender.send(RawRotationMeasurements {
-                tle_x: b.x,
-                tle_y: b.y,
-                tle_z: b.z,
-                mlx_x: mlx.x,
-                mlx_y: mlx.y,
-                mlx_z: mlx.z,
+                tle_x: tle_field.x,
+                tle_y: tle_field.y,
+                tle_z: tle_field.z,
+                mlx_x: mlx_field.x,
+                mlx_y: mlx_field.y,
+                mlx_z: mlx_field.z,
                 timestamp_micros: now.as_micros(),
             });
         }
+
+        // The legacy orientation estimate is defined in the TLE493D frame.
+        // Without a valid TLE sample, keep reading/reporting available sensors
+        // but do not emit a rotation derived from another frame.
+        let Some(b) = tle_field else {
+            continue;
+        };
+
         let f = ALPHA * b + prev_smoothed * (1.0 - ALPHA);
         prev_smoothed = f;
 
@@ -306,27 +427,33 @@ async fn fetch_readings<I: I2c + 'static, M: I2c + 'static>(
 /// returned vector is the mean field of each sensor, which the caller installs
 /// as the offset subtracted from later samples.
 async fn calibrate<I: I2c + 'static, M: I2c + 'static>(
-    tle: &mut Tlx493d<'static, I>,
-    mlx: &mut MlxSensor<M>,
-) -> crate::ResultI2c<(Vec3, Vec3), M::Error> {
+    tle: &mut TleState<I>,
+    mlx: &mut MlxState<M>,
+) -> Option<(Vec3, Vec3)> {
     const SAMPLES: u64 = 2000 / ORIENTATION_DELAY;
     let mut tle_sum = Vec3::ZERO;
     let mut mlx_sum = Vec3::ZERO;
 
     for _ in 0..SAMPLES {
         Timer::after_millis(ORIENTATION_DELAY).await;
-        mlx_sum += read_mlx(mlx, Vec3::ZERO)?;
-        tle_sum += read_tle(tle, Vec3::ZERO)?;
+        mlx_sum += mlx.read(Vec3::ZERO)?;
+        tle_sum += tle.read(Vec3::ZERO)?;
     }
 
     let samples = SAMPLES as f32;
-    Ok((tle_sum / samples, mlx_sum / samples))
+    Some((tle_sum / samples, mlx_sum / samples))
 }
 
-fn read_tle<I: I2c, M>(
-    tle: &mut Tlx493d<'static, I>,
-    tle_offset: Vec3,
-) -> crate::ResultI2c<Vec3, M> {
+fn configure_mlx<M: I2c>(mlx: &mut MlxSensor<M>) -> crate::ResultI2c<(), M::Error> {
+    mlx.init_device()?;
+    mlx.set_gain(0)?;
+    mlx.set_resolution(1, 1, 1)?;
+    mlx.set_over_sampling(2)?;
+    mlx.set_digital_filter(3)?;
+    Ok(())
+}
+
+fn read_tle<I: I2c>(tle: &mut Tlx493d<'static, I>, tle_offset: Vec3) -> crate::ResultI2c<Vec3, ()> {
     let (b, t) = tle.get_magnetic_field_and_temperature()?;
     let b = rotate_tle(Vec3::from(b)) - tle_offset;
     defmt::debug!("tle={} t={}", VecFmt(b), t);
@@ -369,7 +496,7 @@ async fn button_task(mut button: ExtiInput<'_, Async>, notifier: &AtomicBool) {
 
 pub struct OrientationModuleConfig<I: I2c + 'static, M: I2c + 'static> {
     sink: &'static UsbHidSink,
-    tle: Tlx493d<'static, I>,
+    tle: Option<Tlx493d<'static, I>>,
     mlx: MlxSensor<M>,
     button: ExtiInput<'static, Async>,
 }
@@ -389,7 +516,7 @@ impl<'m, I: I2c + 'static, M: I2c + 'static> ModuleBuilder for OrientationModule
 impl<I: I2c, M: I2c> OrientationModuleConfig<I, M> {
     pub fn new(
         sink: &'static UsbHidSink,
-        tle: Tlx493d<'static, I>,
+        tle: Option<Tlx493d<'static, I>>,
         mlx: MlxSensor<M>,
         button: ExtiInput<'static, Async>,
     ) -> Self {

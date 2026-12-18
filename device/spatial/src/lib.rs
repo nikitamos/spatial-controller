@@ -1,9 +1,6 @@
 #![no_std]
 
-use core::{fmt::{Debug, Display}, marker::PhantomData};
-
 use embassy_executor::Spawner;
-use embedded_hal::i2c::I2c;
 
 pub mod encoder;
 pub mod magnetometer;
@@ -37,26 +34,6 @@ impl StaticStorage for () {
 pub trait ModuleBuilder {
     type Target: Module;
     fn build(self, storage: &'static mut <Self::Target as Module>::Storage) -> Self::Target;
-}
-
-impl<B: ModuleBuilder> ModuleBuilder for Option<B> {
-    type Target = Option<B::Target>;
-
-    fn build(self, storage: &'static mut <Self::Target as Module>::Storage) -> Self::Target {
-        self.map(|b| b.build(storage))
-    }
-}
-
-impl<M: Module> Module for Option<M> {
-    type Storage = M::Storage;
-
-    async fn run_on(self, spawner: &Spawner) {
-        if let Some(inner) = self {
-            inner.run_on(spawner).await;
-        } else {
-            defmt::warn!("`{}` module offline", core::any::type_name::<M>());
-        }
-    }
 }
 
 /// Represents a vertical slice which is responsible for

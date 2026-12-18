@@ -3,16 +3,15 @@
 
 use defmt::*;
 use embassy_executor::Spawner;
-use embassy_futures::join::{join, join3};
+use embassy_futures::join::join;
 use embassy_stm32::exti::{self, ExtiInput};
 use embassy_stm32::gpio::Input;
 use embassy_stm32::i2c::I2c;
 use embassy_stm32::mode::Async;
 use embassy_stm32::time::Hertz;
 use embassy_stm32::{Config, bind_interrupts, i2c, peripherals, usb};
-use embassy_time::{Delay, Timer};
+use embassy_time::Delay;
 use embassy_usb::Builder;
-use mlx90393::data::ScaledMeasurements;
 use panic_probe as _;
 
 // use embedded_hal::Pwm;
@@ -67,17 +66,17 @@ async fn main(spawner: Spawner) {
     let i2c = I2c::new_blocking(p.I2C1, p.PB6, p.PB7, i2c_cfg);
     // SAFETY: this function is called only here, exactly once
     let tle = unsafe { init_tle(i2c) };
+    if let Err(error) = &tle {
+        defmt::error!("failed to initialize TLE493D: {}", Display2Format(error));
+    }
 
     // ===== MLX90393 on I2C2 (PB10 = SCL, PB9 = SDA) =====
-    let mut orientation_sensors = tle.and_then(move |tle| {
-        let mut cfg = i2c::Config::default();
-        cfg.frequency = Hertz::khz(100);
-        cfg.scl_pullup = false;
-        cfg.sda_pullup = false;
-        let mut i2c = I2c::new_blocking(p.I2C2, p.PB10, p.PB9, cfg);
-        let mut mlx = init_mlx(i2c)?;
-        Ok((tle, mlx))
-    });
+    let mut mlx_cfg = i2c::Config::default();
+    mlx_cfg.frequency = Hertz::khz(100);
+    mlx_cfg.scl_pullup = false;
+    mlx_cfg.sda_pullup = false;
+    let mlx_i2c = I2c::new_blocking(p.I2C2, p.PB10, p.PB9, mlx_cfg);
+    let mlx = create_mlx(mlx_i2c);
 
     // ===== USB setup =====
 
@@ -118,7 +117,7 @@ async fn main(spawner: Spawner) {
 
     let button = ExtiInput::new(p.PA0, p.EXTI0, embassy_stm32::gpio::Pull::Up, Irqs);
 
-    let modules = create_modules(&mut usb_builder, orientation_sensors, button);
+    let modules = create_modules(&mut usb_builder, tle.ok(), mlx, button);
 
     let mut dev = usb_builder.build();
     debug!("buffer usage: {}", dev.buffer_usage());
@@ -144,8 +143,8 @@ unsafe fn init_tle(i2c: EmbassyI2c) -> spatial::Result<Tlx493d<'static, EmbassyI
     }
 }
 
-fn init_mlx(i2c: EmbassyI2c) -> spatial::Result<MlxSensor<EmbassyI2c>> {
-    let mut mlx = mlx90393::MLX90393::new(
+fn create_mlx(i2c: EmbassyI2c) -> MlxSensor<EmbassyI2c> {
+    mlx90393::MLX90393::new(
         i2c,
         mlx90393::constants::DeviceAddress::A1_1_A0_0,
         Delay,
@@ -154,21 +153,13 @@ fn init_mlx(i2c: EmbassyI2c) -> spatial::Result<MlxSensor<EmbassyI2c>> {
         true,
         true,
         None::<Input<'static>>,
-    );
-    mlx.init_device()?;
-    mlx.set_gain(0)?;
-    mlx.set_resolution(1, 1, 1)?;
-    mlx.set_over_sampling(2)?;
-    mlx.set_digital_filter(3)?;
-    Ok(mlx)
+    )
 }
 
 fn create_modules(
     usb_builder: &mut Builder<'static, Driver>,
-    orientation_sensors: spatial::Result<(
-        Tlx493d<'static, EmbassyI2c>,
-        spatial::orientation::MlxSensor<EmbassyI2c>,
-    )>,
+    tle: Option<Tlx493d<'static, EmbassyI2c>>,
+    mlx: spatial::orientation::MlxSensor<EmbassyI2c>,
     btn: ExtiInput<'static, Async>,
 ) -> impl ModuleCollection + use<> {
     let hid_module = init_module!(
@@ -178,15 +169,11 @@ fn create_modules(
     );
 
     let sink = hid_module.comm();
-    let orientation_config =
-        orientation_sensors.map(|(tle, mlx)| OrientationModuleConfig::new(sink, tle, mlx, btn));
-    if let Err(ref e) = orientation_config {
-        defmt::error!("failed to initialize orientation module: {}", Display2Format(e));
-    }
+    let orientation_config = OrientationModuleConfig::new(sink, tle, mlx, btn);
 
     init_module!(
         hid_module,;
-        Option<OrientationModule<EmbassyI2c, EmbassyI2c>> : orientation_config.ok(),
+        OrientationModule<EmbassyI2c, EmbassyI2c> : orientation_config,
         StatusModule<'static, Driver> : StatusModuleBuilder::new(usb_builder, sink),
     )
 }
@@ -202,23 +189,4 @@ fn make_usb_config() -> embassy_usb::Config<'static> {
     config.device_sub_class = 0x02;
     config.device_protocol = 0x01;
     config
-}
-
-// fn make_i2c(p: Peripherals) -> impl embedded_hal::i2c::ErrorType {
-
-// }
-
-async fn i2c_scan(i2c: &mut impl embedded_hal::i2c::I2c) {
-    defmt::debug!("Scanning I2C bus...");
-    for address in 0x03..0x78 {
-        match i2c.write(address, &[0x00]) {
-            Ok(()) => {
-                defmt::debug!("Found device at address: 0x{:02X}", address);
-            }
-            Err(e) => {
-                defmt::debug!("No I2C device at 0x{:02X}: {}", address, Debug2Format(&e));
-            }
-        }
-    }
-    defmt::debug!("Scan finished.");
 }
